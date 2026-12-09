@@ -1,0 +1,138 @@
+:root {
+  font:
+    16px/1.65 system-ui,
+    sans-serif;
+  color: #1d302d;
+  background: #f5f6f1;
+  color-scheme: light;
+}
+* {
+  box-sizing: border-box;
+}
+body {
+  margin: 0;
+}
+main {
+  max-width: 780px;
+  margin: auto;
+  padding: 0 22px 56px;
+}
+header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 24px 0;
+  border-bottom: 1px solid #cbd4c7;
+}
+header b {
+  font:
+    700 24px Georgia,
+    serif;
+  color: #245145;
+}
+header span,
+small,
+p {
+  color: #4b6259;
+}
+section {
+  margin-top: 48px;
+  background: white;
+  padding: clamp(20px, 5vw, 44px);
+  border: 1px solid #dce2d9;
+  border-radius: 18px;
+}
+h1 {
+  font-size: clamp(26px, 5vw, 38px);
+  letter-spacing: -0.04em;
+  margin: 0 0 12px;
+  line-height: 1.23;
+}
+p {
+  margin: 12px 0 22px;
+}
+label {
+  display: block;
+  font-size: 14px;
+  font-weight: 650;
+  margin: 16px 0;
+}
+input,
+textarea {
+  font: inherit;
+  display: block;
+  width: 100%;
+  border: 1px solid #acbcb3;
+  background: #fafcf9;
+  border-radius: 8px;
+  padding: 11px 13px;
+  margin: 6px 0;
+}
+textarea {
+  resize: vertical;
+}
+small {
+  display: block;
+  font-weight: 400;
+}
+button,
+.button {
+  display: inline-block;
+  background: #255c48;
+  color: #fff;
+  font: 600 15px system-ui;
+  padding: 11px 19px;
+  border: 0;
+  border-radius: 8px;
+  cursor: pointer;
+  text-decoration: none;
+}
+button:disabled {
+  opacity: 0.55;
+}
+.link {
+  padding: 6px 10px;
+  color: #245145;
+  background: transparent;
+}
+.refs {
+  display: flex;
+  gap: 18px;
+  margin: 12px 0;
+  font-size: 14px;
+}
+a {
+  color: #21684c;
+}
+details {
+  margin-top: 24px;
+}
+summary {
+  cursor: pointer;
+}
+article {
+  padding: 12px 14px;
+  border-bottom: 1px solid #e3e9e1;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+article.user {
+  background: #edf4ef;
+  border-radius: 9px;
+}
+article small {
+  font-weight: 700;
+}
+.room form {
+  margin-top: 22px;
+}
+[role="alert"] {
+  color: #8a3b25;
+}
+button:focus-visible,
+a:focus-visible,
+input:focus-visible,
+textarea:focus-visible {
+  outline: 3px solid #338668;
+  outline-offset: 2px;
+}

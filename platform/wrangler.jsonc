@@ -1,0 +1,32 @@
+{
+  "name": "eavechat-installer",
+  "workers_dev": false,
+  "preview_urls": false,
+  "main": "worker.mjs",
+  "compatibility_date": "2026-06-11",
+  "compatibility_flags": [
+    "nodejs_compat"
+  ],
+  "workflows": [
+    {
+      "name": "eavechat-installs",
+      "binding": "INSTALL",
+      "class_name": "Install"
+    }
+  ],
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "eavechat-installs",
+      "database_id": "00000000-0000-0000-0000-000000000000"
+    }
+  ],
+  "triggers": {
+    "crons": [
+      "*/15 * * * *"
+    ]
+  },
+  "vars": {
+    "GPU_IMAGE": "SET_RELEASE_IMAGE_DIGEST"
+  }
+}
