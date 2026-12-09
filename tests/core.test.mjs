@@ -7,11 +7,41 @@ import {
   seal,
   unseal,
   endpointSpec,
+  RUNPOD_MODEL,
+  VLLM_IMAGE,
   publicJob,
   api,
 } from "../platform/core.mjs";
-import { context, output, jobID } from "../chat/jobs.mjs";
+import { context, output, jobID, submitJob } from "../chat/jobs.mjs";
+import { replyProblems, serverReplyError, visibleReplyError } from "../chat/errors.mjs";
 const secret = btoa("a".repeat(32));
+test("chat errors explain the known cause and hide unexpected provider details", () => {
+  for (const [status, message] of [
+    [403, replyProblems.access],
+    [429, replyProblems.busy],
+    [500, replyProblems.server],
+    [504, replyProblems.timeout],
+  ]) {
+    const upstream = Object.assign(new Error("internal provider details"), { runpodStatus: status });
+    assert.equal(serverReplyError(upstream), message);
+    assert.equal(visibleReplyError(new Error(message)), message);
+  }
+  assert.equal(visibleReplyError(new Error("internal provider details")), replyProblems.unknown);
+  assert.equal(visibleReplyError(new Error("Stream error")), replyProblems.stream);
+  assert.equal(serverReplyError({ runpodStatus: 404, runpodAction: "status" }), replyProblems.missingJob);
+  assert.throws(() => output({ status: "TIMED_OUT" }), { message: replyProblems.timeout });
+  assert.throws(() => output({ status: "FAILED" }), { message: replyProblems.inference });
+  assert.throws(() => output({ status: "FAILED", error: "CUDA out of memory. Private worker details." }), {
+    message: replyProblems.memory,
+  });
+  assert.throws(() => output({ status: "COMPLETED", output: { error: { message: "maximum context length exceeded" } } }), {
+    message: replyProblems.contextLimit,
+  });
+});
+test("the error identifies which Runpod setting is missing", async () => {
+  await assert.rejects(submitJob({}, []), { message: replyProblems.noEndpoint });
+  await assert.rejects(submitJob({ ENDPOINT: "endpoint1" }, []), { message: replyProblems.noKey });
+});
 test("credentials are sealed, authenticated and bound to their job", async () => {
   const obj = { cf: randomKey(), rp: randomKey() };
   const box = await seal(secret, "first", obj);
@@ -25,11 +55,15 @@ test("independent management capabilities", async () => {
   assert.ok(!validKey(""));
   assert.notEqual(await hash(randomKey()), await hash(randomKey()));
 });
-test("queue spec caps GPU use and requires digest", () => {
-  assert.throws(() => endpointSpec("test", "latest"));
-  const s = endpointSpec("test", "ghcr.io/a/gpu@sha256:" + "a".repeat(64));
-  assert.equal(s.workers.min, 0);
-  assert.equal(s.workers.max, 1);
+test("Runpod spec attaches the Hugging Face cache to the official vLLM worker", () => {
+  const spec = endpointSpec("test");
+  assert.equal(spec.template.imageName, VLLM_IMAGE);
+  assert.deepEqual(spec.modelReferences, ["https://huggingface.co/" + RUNPOD_MODEL + ":main"]);
+  assert.ok(spec.template.env.some(({ key, value }) => key === "MODEL_NAME" && value === RUNPOD_MODEL));
+  assert.ok(spec.template.env.some(({ key, value }) => key === "HF_HUB_OFFLINE" && value === "1"));
+  assert.equal(spec.flashBootType, "FLASHBOOT");
+  assert.equal(spec.workersMin, 0);
+  assert.equal(spec.workersMax, 1);
 });
 test("status response excludes credentials", () => {
   assert.ok(
@@ -59,6 +93,30 @@ test("job output requires a completed, nonempty reply", () => {
     }),
     { text: "Hello", blocked: false },
   );
+  const reply = { choices: [{ message: { content: "Hello from vLLM" } }] };
+  for (const result of [reply, [reply]]) {
+    assert.deepEqual(output({ status: "COMPLETED", output: result }), { text: "Hello from vLLM" });
+  }
+  assert.throws(() => output({ status: "COMPLETED", output: [{ error: { message: "startup failure" } }] }));
+});
+test("submit a vLLM chat completion through the existing Runpod queue", async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (url, request) => {
+    assert.equal(url, "https://api.runpod.ai/v2/endpoint1/run");
+    assert.equal(request.headers.Authorization, "Bearer key");
+    const { input } = JSON.parse(request.body);
+    assert.equal(input.openai_route, "/v1/chat/completions");
+    assert.equal(input.openai_input.model, RUNPOD_MODEL);
+    assert.equal(input.openai_input.max_tokens, 16);
+    assert.deepEqual(input.openai_input.messages.at(-1), { role: "user", content: "Hello" });
+    return Response.json({ id: "job-1" });
+  };
+  try {
+    const env = { ENDPOINT: "endpoint1", INFERENCE_KEY: "key", MODEL_NAME: RUNPOD_MODEL };
+    assert.equal(await submitJob(env, [{ role: "user", content: "Hello" }], 16), "job-1");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });
 const msg = (role, text) => ({ role, parts: [{ type: "text", text }] });
 test("turns stay bounded and alternate", () => {

@@ -23,13 +23,15 @@ for (const name of ["chat"]) {
     .map((f) => f.source)
     .join("\n");
   const js = output.find((f) => f.type === "chunk" && f.isEntry).code;
+  const icon = (await readFile("web/icon.png")).toString("base64");
+  const touchIcon = (await readFile("web/apple-touch-icon.png")).toString("base64");
   const html =
-    '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>EaveChat</title><style>' +
+    '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>EaveChat</title><link rel="icon" type="image/png" href="/icon.png"><link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png"><style>' +
     css +
     '</style></head><body><div id="root"></div><script defer src="/app.js"></script></body></html>';
   await writeFile(
     "build/" + name + "-page.mjs",
-    "export const page=" + JSON.stringify({ html, js }) + ";\n",
+    "export const page=" + JSON.stringify({ html, js, icon, touchIcon }) + ";\n",
   );
 }
 const folder = path.resolve("build/tenant");

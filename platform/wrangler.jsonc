@@ -7,6 +7,13 @@
   "compatibility_flags": [
     "nodejs_compat"
   ],
+  "ratelimits": [
+    {
+      "name": "NEW_INSTALLS",
+      "namespace_id": "714308",
+      "simple": { "limit": 5, "period": 60 }
+    }
+  ],
   "workflows": [
     {
       "name": "eavechat-installs",
@@ -18,15 +25,12 @@
     {
       "binding": "DB",
       "database_name": "eavechat-installs",
-      "database_id": "00000000-0000-0000-0000-000000000000"
+      "database_id": "945de568-7ca4-485a-b8d2-f387f9263a02"
     }
   ],
   "triggers": {
     "crons": [
       "*/15 * * * *"
     ]
-  },
-  "vars": {
-    "GPU_IMAGE": "SET_RELEASE_IMAGE_DIGEST"
   }
 }

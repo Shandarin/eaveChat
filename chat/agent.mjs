@@ -1,20 +1,33 @@
 import { AIChatAgent } from "@cloudflare/ai-chat";
 import { routeAgentRequest } from "agents";
 import { createUIMessageStream, createUIMessageStreamResponse } from "ai";
-import { context, jobAPI, jobID, output } from "./jobs.mjs";
+import { context, jobAPI, jobID, output, submitJob } from "./jobs.mjs";
+import { replyProblems, serverReplyError } from "./errors.mjs";
 import { page } from "../build/chat-page.mjs";
 
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 export class ChatAgent extends AIChatAgent {
+  async onRequest(request) {
+    if (request.method !== "POST" || !new URL(request.url).pathname.endsWith("/send"))
+      return super.onRequest(request);
+    const { text } = await request.json();
+    if (typeof text !== "string" || !text.trim() || text.length > 4096)
+      return Response.json({ error: "请输入 1 至 4096 字的消息" }, { status: 400 });
+    const turn = await this.saveMessages(history => [...history, {
+      id: crypto.randomUUID(), role: "user", parts: [{ type: "text", text }]
+    }]);
+    if (turn.status !== "completed")
+      return Response.json({ error: serverReplyError(turn.error) }, { status: 502 });
+    return Response.json(this.messages);
+  }
+
   async onChatMessage(onFinish, options = {}) {
-    const messages = context(this.messages);
     const env = this.env;
     const stream = createUIMessageStream({
-      onError: () => "回复未完成。请稍后重试。",
+      onError: serverReplyError,
       execute: async ({ writer }) => {
-        const id = jobID(
-          (await jobAPI(env, "POST", "run", { input: { messages } })).id,
-        );
+        const messages = context(this.messages);
+        const id = await submitJob(env, messages);
         const until = Date.now() + 12 * 60_000;
         try {
           while (Date.now() < until && !options.abortSignal?.aborted) {
@@ -31,7 +44,7 @@ export class ChatAgent extends AIChatAgent {
             }
             await sleep(3000);
           }
-          throw new Error("timeout");
+          throw new Error(options.abortSignal?.aborted ? replyProblems.canceled : replyProblems.timeout);
         } catch (error) {
           await jobAPI(env, "POST", "cancel/" + id).catch(() => {});
           throw error;
@@ -53,7 +66,7 @@ const headers = {
   "Referrer-Policy": "no-referrer",
   "X-Content-Type-Options": "nosniff",
   "Content-Security-Policy":
-    "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self' wss:; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+    "default-src 'none'; img-src 'self'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self' wss:; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
 };
 export default {
   async fetch(req, env) {
@@ -64,6 +77,12 @@ export default {
       return new Response(page.html, {
         headers: { ...headers, "Content-Type": "text/html; charset=utf-8" },
       });
+    if (pathname === "/icon.png" || pathname === "/apple-touch-icon.png") {
+      const icon = pathname === "/icon.png" ? page.icon : page.touchIcon;
+      return new Response(Uint8Array.from(atob(icon), (byte) => byte.charCodeAt(0)), {
+        headers: { ...headers, "Content-Type": "image/png" },
+      });
+    }
     if (pathname === "/app.js")
       return new Response(page.js, {
         headers: {
@@ -95,26 +114,28 @@ export default {
       ?.match(/(?:^|; )__Host-eave=([a-f0-9]{64})(?:;|$)/)?.[1];
     if (
       pathname === "/verify" &&
-      req.method === "POST" &&
+      (req.method === "HEAD" || req.method === "POST") &&
       typeof env.VERIFY_KEY === "string" &&
       env.VERIFY_KEY.length === 64 &&
       req.headers.get("Authorization") === "Bearer " + env.VERIFY_KEY
     ) {
+      if (req.method === "HEAD") return new Response(null, { status: 204, headers });
       const { id } = await req.json();
-      const result = id
-        ? output(await jobAPI(env, "GET", "status/" + jobID(id)))
-        : await jobAPI(env, "POST", "run", {
-            input: {
-              messages: [
-                { role: "user", content: "Reply with the word Hello." },
-              ],
-            },
-          });
-      return Response.json(
-        id ? { ready: !!result } : { id: jobID(result.id) },
-      );
+      try {
+        const result = id
+          ? output(await jobAPI(env, "GET", "status/" + jobID(id)))
+          : await submitJob(env, [{ role: "user", content: "Reply with the word Hello." }], 16);
+        return Response.json(id ? { ready: !!result } : { id: result });
+      } catch (error) {
+        const runpodStatus = error.runpodStatus;
+        const reason = error.name === "TimeoutError" ? "timeout"
+          : error instanceof TypeError ? "connection" : "invalid_response";
+        return Response.json({ source: "runpod", runpodStatus, reason }, { status: 502 });
+      }
     }
-    if (!cookie || (await digest(cookie)) !== env.OWNER_HASH)
+    const bearer = req.headers.get("Authorization")?.match(/^Bearer ([a-f0-9]{64})$/)?.[1];
+    const owner = pathname.replace(/\/$/, "").endsWith("/send") ? bearer : bearer || cookie;
+    if (!owner || (await digest(owner)) !== env.OWNER_HASH)
       return new Response("Unauthorized", { status: 401 });
     if (pathname === "/session") return new Response(null, { status: 204 });
     if (pathname === "/logout" && req.method === "POST")
@@ -129,6 +150,7 @@ export default {
       [
         "/agents/chat-agent/personal",
         "/agents/chat-agent/personal/get-messages",
+        "/agents/chat-agent/personal/send",
       ].includes(pathname.replace(/\/$/, ""))
     )
       return (

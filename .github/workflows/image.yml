@@ -1,4 +1,4 @@
-name: Publish GPU image
+name: Publish legacy GPU image
 on: workflow_dispatch
 permissions:
   contents: read
