@@ -1,4 +1,5 @@
 import { replyProblems, runpodFailureText } from "./errors.mjs";
+import { MODEL_GPUS } from "../platform/runpod-catalog.mjs";
 
 const safeID = /^[a-zA-Z0-9_-]{1,180}$/;
 export async function jobAPI(env, method, path, data) {
@@ -34,7 +35,14 @@ export async function jobAPI(env, method, path, data) {
   });
 }
 
-export async function submitJob(env, messages, maxTokens = 512) {
+export function supportsThinking(env) {
+  return !env.PROVIDER && Boolean(MODEL_GPUS[env.MODEL_NAME]?.thinkingBudget);
+}
+
+export async function submitJob(env, messages, { systemPrompt = "", thinking = false } = {}) {
+  if (typeof systemPrompt !== "string" || systemPrompt.length > 4096) throw new Error("系统提示词最多 4096 字");
+  const thinkingBudget = supportsThinking(env) ? MODEL_GPUS[env.MODEL_NAME].thinkingBudget : 0;
+  const enableThinking = thinkingBudget > 0 && thinking === true;
   const input = env.MODEL_NAME
     ? {
         openai_route: "/v1/chat/completions",
@@ -43,16 +51,22 @@ export async function submitJob(env, messages, maxTokens = 512) {
           messages: [
             {
               role: "system",
-              content: "You are EaveChat, a helpful personal assistant. Answer in the user's language.",
+              content: systemPrompt.trim() || "You are EaveChat, a helpful personal assistant. Answer in the user's language.",
             },
             ...messages,
           ],
-          max_tokens: maxTokens,
+          max_tokens: 512 + (enableThinking ? thinkingBudget : 0),
+          ...(thinkingBudget ? {
+            extra_body: {
+              chat_template_kwargs: { enable_thinking: enableThinking },
+              ...(enableThinking && { reasoning_budget_tokens: thinkingBudget }),
+            },
+          } : {}),
           temperature: 0,
           stream: false,
         },
       }
-    : { messages };
+    : { messages, ...(systemPrompt.trim() && { systemPrompt }) };
   const job = await jobAPI(env, "POST", "run", { input });
   if (typeof job?.id !== "string" || !safeID.test(job.id))
     throw new Error(runpodFailureText(job?.error) ?? replyProblems.noReceipt);
@@ -65,10 +79,13 @@ export function output(job) {
     if (typeof job.output?.text === "string" && job.output.text.trim())
       return job.output;
     const reply = Array.isArray(job.output) ? job.output[0] : job.output;
-    const text = reply?.choices?.[0]?.message?.content;
+    const choice = reply?.choices?.[0];
+    const text = choice?.message?.content;
     if (!reply?.error && typeof text === "string" && text.trim())
       return { text: text.trim() };
     if (reply?.error) throw new Error(runpodFailureText(reply.error) ?? replyProblems.inference);
+    if (choice?.finish_reason === "length" && choice.message?.reasoning_content)
+      throw new Error(replyProblems.thinkingLimit);
   }
   if (job?.status === "FAILED")
     throw new Error(runpodFailureText(job.error ?? job.output?.error) ?? replyProblems.inference);
@@ -84,7 +101,8 @@ export function jobID(id) {
 export function context(history) {
   let turns = [],
     size = 0;
-  for (const m of [...history].reverse()) {
+  for (let index = history.length - 1; index >= 0; index--) {
+    const m = history[index];
     const text = (m.parts || [])
       .filter((p) => p.type === "text")
       .map((p) => p.text)

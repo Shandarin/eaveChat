@@ -1,11 +1,17 @@
+import { z } from "zod";
+import { terminalRunpodStatuses, visibleReplyError } from "../chat/errors.mjs";
+import { MODEL_GPUS, RUNPOD_MODEL, RUNPOD_OPTIONS } from "./runpod-catalog.mjs";
+export { RUNPOD_MODEL, RUNPOD_OPTIONS } from "./runpod-catalog.mjs";
+
+export const rp = "https://api.runpod.io/v2/serverless";
 const enc = new TextEncoder();
 const hex = (a) =>
   Array.from(a, (x) => x.toString(16).padStart(2, "0")).join("");
 export const randomKey = () => hex(crypto.getRandomValues(new Uint8Array(32)));
 export const hash = async (value) =>
   hex(new Uint8Array(await crypto.subtle.digest("SHA-256", enc.encode(value))));
-export const validKey = (s) =>
-  typeof s === "string" && /^[a-f0-9]{64}$/.test(s);
+export const keySchema = z.string().regex(/^[a-f0-9]{64}$/);
+export const validKey = (s) => keySchema.safeParse(s).success;
 const b64 = (bytes) => btoa(String.fromCharCode(...new Uint8Array(bytes)));
 const bytes = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
 async function vaultKey(secret) {
@@ -35,69 +41,68 @@ export async function unseal(secret, id, blob) {
     ),
   );
 }
-export const RUNPOD_MODEL = "Qwen/Qwen2.5-3B-Instruct";
-export const MODEL_GPUS = {
-  [RUNPOD_MODEL]: { gpuIds: "ADA_24", gpuCount: 1 },
-  "OpenUncensored/Ergo-Uncensored": { gpuIds: "B300", gpuCount: 4 },
-  "alesha-pro/Qwen4-35B-A3B-GSQ-RCO-Uncensored-GGUF": { gpuIds: "ADA_48_PRO", gpuCount: 1 },
-  "OS-Software/Qwen4-35B-A3B-Uncensored-Heretic-v2-GGUF": { gpuIds: "AMPERE_80", gpuCount: 1 },
-  "AtomicChat/DeepSeek-V4.1-Flash-1017-Uncensored-GSQ-RCO-GGUF": { gpuIds: "BLACKWELL_180", gpuCount: 2 },
-  "MoonMath-ai/DeepSeek-V4.1-Flash-1017-uncensored": { gpuIds: "B300", gpuCount: 4 },
-  "0bserverx/Qwen3.8-27B-Heretic-Abliterated-Uncensored-GGUF": { gpuIds: "ADA_48_PRO", gpuCount: 1 },
-  "AtomicChat/Ternary-Bonsai-2.5-27B-Uncensored-GGUF": { gpuIds: "ADA_24", gpuCount: 1 },
-  "alesha-pro/Qwen4-35B-A3B-Uncensored-GGUF": { gpuIds: "AMPERE_80", gpuCount: 1 },
-};
-export const EXTERNAL_MODELS = Object.keys(MODEL_GPUS).filter((model) => model !== RUNPOD_MODEL);
-export const GPU_OPTIONS = {
-  ADA_24: { label: "RTX 4090 · 24 GB", hourly: 1.116 },
-  ADA_48_PRO: { label: "L40 / L40S / RTX 6000 Ada · 48 GB", hourly: 1.908 },
-  AMPERE_80: { label: "A100 · 80 GB", hourly: 2.736 },
-  BLACKWELL_180: { label: "B200 · 180 GB", hourly: 8.64 },
-  B300: { label: "B300 · 288 GB", hourly: null },
-};
-export const DEFAULT_RUNPOD = { workersMin: 0, workersMax: 1, idleTimeout: 60 };
-const managedGPUs = ["ADA_24", "ADA_48_PRO", "AMPERE_80"];
-export const RUNPOD_OPTIONS = {
-  models: MODEL_GPUS, gpus: GPU_OPTIONS, managedGPUs, defaults: DEFAULT_RUNPOD,
-};
-export function runpodSettings(input = {}) {
+const runpodSchema = z.object({
+  gpuIds: z.enum(RUNPOD_OPTIONS.managedGPUs),
+  workersMin: z.int().nonnegative().default(RUNPOD_OPTIONS.defaults.workersMin),
+  workersMax: z.int().positive().default(RUNPOD_OPTIONS.defaults.workersMax),
+  idleTimeout: z.int().min(1).max(3600).default(RUNPOD_OPTIONS.defaults.idleTimeout),
+}).refine(settings => settings.workersMin <= settings.workersMax);
+
+export function runpodSettings(input = {}, model = RUNPOD_MODEL) {
   if (!input || typeof input !== "object" || Array.isArray(input)) return null;
-  const {
-    gpuIds = MODEL_GPUS[RUNPOD_MODEL].gpuIds,
-    workersMin = DEFAULT_RUNPOD.workersMin,
-    workersMax = DEFAULT_RUNPOD.workersMax,
-    idleTimeout = DEFAULT_RUNPOD.idleTimeout,
-  } = input;
-  if (!managedGPUs.includes(gpuIds) || ![workersMin, workersMax, idleTimeout].every(Number.isSafeInteger)
-    || workersMin < 0 || workersMax < 1 || workersMin > workersMax
-    || idleTimeout < 1 || idleTimeout > 3600) return null;
-  return { gpuIds, workersMin, workersMax, idleTimeout };
+  const result = runpodSchema.safeParse({ gpuIds: MODEL_GPUS[model]?.gpuIds, ...input });
+  return result.success ? result.data : null;
 }
-// The image and Hub release below are the paired values for worker-vllm v2.32.2.
 export const VLLM_IMAGE =
   "registry.runpod.net/runpod-workers-worker-vllm-main-dockerfile_661828648_hub:61e9ee75d";
+const runtimes = {
+  vllm: { imageName: VLLM_IMAGE, hubReleaseId: "cmx6gry6f00a708lbetmm5azj", minCudaVersion: "13.0" },
+  "llama-cpp": {
+    imageName: "registry.runpod.net/eniewold-llama-cpp-runpod-master-dockerfile:0365854c9",
+    hubReleaseId: "cmvf46hwl00a507jvhxa1eiac",
+    minCudaVersion: "12.8",
+  },
+  // Hub's listed b11723 predates Qwen4 tokenizer support.
+  "llama-cpp-qwen4": {
+    imageName: "registry.runpod.net/eniewold-llama-cpp-runpod-master-dockerfile_1350389344_hub:5950e2a5c",
+    hubReleaseId: "cmxdgl22y00ah07l9579k9e66",
+    minCudaVersion: "12.8",
+  },
+};
 
-export function endpointSpec(name, settings = runpodSettings()) {
+export const knownRunpodImage = image => Object.values(runtimes).some(runtime => runtime.imageName === image);
+export const managedEndpoint = job => !job.model || (job.provider === "runpod" && !!job.runpod_settings);
+
+export function endpointSpec(name, settings = runpodSettings(), model = RUNPOD_MODEL) {
+  const { file, gpuCount, runtime = file ? "llama-cpp" : "vllm" } = MODEL_GPUS[model];
+  const { imageName, hubReleaseId, minCudaVersion } = runtimes[runtime];
   return {
     name,
-    hubReleaseId: "cmx6gry6f00a708lbetmm5azj",
+    hubReleaseId,
     template: {
       name: name + "-vllm",
-      imageName: VLLM_IMAGE,
-      containerDiskInGb: 50,
+      imageName,
+      containerDiskInGb: file ? (gpuCount > 1 ? 400 : 100) : 50,
       dockerArgs: "",
-      env: [
-        { key: "MODEL_NAME", value: RUNPOD_MODEL },
-        { key: "OPENAI_SERVED_MODEL_NAME_OVERRIDE", value: RUNPOD_MODEL },
+      env: file ? [
+        { key: "LLAMA_ARG_HF_REPO", value: model },
+        { key: "LLAMA_ARG_HF_FILE", value: file },
+        { key: "LLAMA_ARG_ALIAS", value: model },
+        { key: "LLAMA_ARG_CTX_SIZE", value: "8192" },
+        { key: "LLAMA_ARG_N_PARALLEL", value: "1" },
+      ] : [
+        { key: "MODEL_NAME", value: model },
+        { key: "OPENAI_SERVED_MODEL_NAME_OVERRIDE", value: model },
+        ...(gpuCount > 1 ? [{key:"TENSOR_PARALLEL_SIZE",value:String(gpuCount)}] : []),
         { key: "MAX_MODEL_LEN", value: "24576" },
         { key: "HF_HUB_CACHE", value: "/runpod-volume/huggingface-cache/hub" },
         { key: "HF_HUB_OFFLINE", value: "1" },
       ],
     },
-    modelReferences: ["https://huggingface.co/" + RUNPOD_MODEL + ":main"],
+    ...(file ? {} : {modelReferences: ["https://huggingface.co/" + model + ":main"]}),
     ...settings,
-    gpuCount: 1,
-    minCudaVersion: "13.0",
+    gpuCount,
+    minCudaVersion,
     flashBootType: "FLASHBOOT",
     scalerType: "QUEUE_DELAY",
     scalerValue: 4,
@@ -121,15 +126,25 @@ export async function api(url, token, method = "GET", body) {
   if (json?.success === false) throw new Error("Cloudflare API 拒绝操作");
   return json?.success === true ? json.result : json;
 }
+// Existing D1 rows and native clients keep their readable message.
+function verificationError(message) {
+  const match = message?.match(/^Runpod 验证任务 (\w+)。(.*)$/);
+  if (match && terminalRunpodStatuses.has(match[1]))
+    return { code: "runpod_verification", status: match[1], detail: visibleReplyError(match[2]) };
+}
+
 export const publicJob = (j) => ({
   id: j.id,
   phase: j.phase,
-  endpoint: j.endpoint,
+  endpoint: j.provider === "workers-ai" ? null : j.endpoint,
   model: j.model ?? RUNPOD_MODEL,
-  externalEndpoint: !!j.model,
+  runpodSettings: !managedEndpoint(j) ? null : j.runpod_settings ? JSON.parse(j.runpod_settings) : runpodSettings(),
+  provider: j.provider || "runpod",
+  externalEndpoint: !managedEndpoint(j),
   needsEndpoint: !!j.started_create && !j.endpoint && ["key", "error"].includes(j.phase),
   name: j.name,
   url: j.url,
   message: j.message,
+  failure: verificationError(j.message),
   expires: j.expires,
 });

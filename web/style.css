@@ -21,18 +21,18 @@
 
 :root[data-theme="dark"] {
   color: #fff;
-  background: #353640;
+  background: #2a2c35;
   color-scheme: dark;
-  --surface: #40424e;
-  --line: #626576;
+  --surface: #343640;
+  --line: #565968;
   --accent: #f3ecff;
   --accent-text: #211c31;
   --muted: #f1f2f8;
-  --hover: #474a57;
-  --bubble: #484b59;
-  --field: #383a45;
+  --hover: #414450;
+  --bubble: #3c3f4b;
+  --field: #2d3039;
   --field-border: #9296aa;
-  --disabled-bg: #646679;
+  --disabled-bg: #55586a;
   --disabled-text: #f1eff8;
   --alert: #ffcab8;
   --focus: #d2c5f2;
@@ -57,13 +57,10 @@ header {
   letter-spacing: -0.03em;
 }
 .brand-icon {
-  overflow: hidden;
-  border-radius: 8px;
-  background: #ece9f5;
-}
-.brand-icon img {
   display: block;
-  transform: scale(1.65);
+  flex: none;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  border-radius: 8px;
 }
 header nav { display: flex; align-items: center; gap: 4px; }
 
@@ -103,6 +100,43 @@ button:disabled {
   height: 100dvh;
 }
 .chat header { padding-inline: var(--gutter); }
+.chat-settings {
+  width: min(696px, calc(100% - 2 * var(--gutter)));
+  margin: 16px auto 0;
+  font-weight: 600;
+  font-size: 14px;
+}
+.chat-settings textarea {
+  display: block;
+  margin-top: 6px;
+  width: 100%;
+  max-height: 22dvh;
+  resize: vertical;
+  font: 16px/1.5 system-ui, sans-serif;
+  padding: 8px 12px;
+  color: inherit;
+  background: var(--surface);
+  border: 1px solid var(--field-border);
+  border-radius: 12px;
+}
+
+@media (max-width: 560px) {
+  .chat header {
+    flex-wrap: wrap;
+    gap: 4px 12px;
+    padding-block: 10px;
+  }
+  .chat header nav { flex-wrap: wrap; }
+  .chat header .link {
+    padding-inline: 6px;
+    font-size: 13px;
+    white-space: nowrap;
+  }
+  .chat header .theme-toggle {
+    width: 34px;
+    height: 34px;
+  }
+}
 
 .thread {
   flex: 1;
@@ -121,16 +155,39 @@ button:disabled {
 .messages article {
   align-self: flex-start;
   max-width: 100%;
-  white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
 .messages article.user {
+  white-space: pre-wrap;
   align-self: flex-end;
   max-width: 82%;
   padding: 10px 16px;
   background: var(--bubble);
   border-radius: 18px 18px 5px 18px;
 }
+.assistant { width: 100%; }
+.assistant :is(p, ul, ol, blockquote, pre) { margin: 0.7em 0; }
+.assistant :is(h1, h2, h3, h4, h5, h6) { margin: 1em 0 0.4em; line-height: 1.35; }
+.assistant h1 { font-size: 1.4em; }
+.assistant h2 { font-size: 1.25em; }
+.assistant > div > :first-child { margin-top: 0; }
+.assistant > div > :last-child { margin-bottom: 0; }
+.assistant a { color: var(--focus); }
+.assistant blockquote { padding-left: 1em; border-left: 3px solid var(--line); }
+.assistant pre {
+  padding: 14px 16px;
+  overflow-x: auto;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+.assistant :not(pre) > code {
+  padding: 2px 5px;
+  border-radius: 5px;
+  background: var(--bubble);
+}
+.copy-reply { margin: 4px 0 -8px -10px; font-size: 13px; }
+.messages [role="status"]:empty { display: none; }
 
 .composer {
   display: grid;
@@ -144,25 +201,23 @@ button:disabled {
   border: 1px solid var(--field-border);
   border-radius: 18px;
 }
-.composer-field { display: grid; }
-.composer-field::after,
-.composer-field textarea {
-  grid-area: 1 / 1;
-  box-sizing: border-box;
+.composer.with-thinking { grid-template-columns: minmax(0, 1fr) auto auto; }
+.thinking-option {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 42px;
+  font-size: 14px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.composer textarea {
   min-width: 0;
   min-height: 42px;
-  max-height: calc(3lh + 12px);
   padding: 6px;
   font: inherit;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-}
-.composer-field::after {
-  content: attr(data-draft) " ";
-  visibility: hidden;
-  overflow: hidden;
-}
-.composer-field textarea {
   color: inherit;
   background: transparent;
   border: 0;

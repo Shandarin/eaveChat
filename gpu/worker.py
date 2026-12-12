@@ -28,6 +28,9 @@ chat = Engine("/models/chat")
 
 def generate(turns):
     instructions = {"role": "system", "content": "You are EaveChat, a helpful personal assistant. Refuse sexual content involving minors. Answer in the user's language."}
+    if turns[0]["role"] == "system":
+        instructions["content"] += "\n" + turns[0]["content"]
+        turns = turns[1:]
     return chat.complete([instructions, *turns], 512)
 
 

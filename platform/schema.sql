@@ -3,5 +3,5 @@ CREATE TABLE IF NOT EXISTS jobs (
  name TEXT NOT NULL UNIQUE, phase TEXT NOT NULL, envelope TEXT, expires INTEGER NOT NULL,
  endpoint TEXT, url TEXT, message TEXT NOT NULL DEFAULT '', attempt INTEGER NOT NULL DEFAULT 0,
  started_create INTEGER NOT NULL DEFAULT 0, uploaded INTEGER NOT NULL DEFAULT 0,
- model TEXT, runpod_settings TEXT
+ provider TEXT NOT NULL DEFAULT 'runpod', model TEXT, runpod_settings TEXT
 );

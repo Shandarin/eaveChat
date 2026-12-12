@@ -3,7 +3,7 @@ import re
 
 
 def validate(data):
-    if not isinstance(data, dict) or set(data) != {"messages"}:
+    if not isinstance(data, dict) or "messages" not in data or set(data) - {"messages", "systemPrompt"}:
         raise ValueError("invalid request")
     turns = data["messages"]
     if not isinstance(turns, list) or not 1 <= len(turns) <= 21 or len(turns) % 2 != 1:
@@ -19,7 +19,10 @@ def validate(data):
         length += len(body)
     if length > 20000:
         raise ValueError("conversation too large")
-    return turns
+    prompt = data.get("systemPrompt", "")
+    if not isinstance(prompt, str) or len(prompt) > 4096 or re.search(r"<\|[^\n]{1,100}\|>", prompt):
+        raise ValueError("invalid system prompt")
+    return [{"role": "system", "content": prompt}, *turns] if prompt.strip() else turns
 
 
 def answer(data, generate):

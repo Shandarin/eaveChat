@@ -1,4 +1,5 @@
 import test from "node:test";
+import { historyPage, pageSize } from "../chat/history.mjs";
 import assert from "node:assert/strict";
 import {
   randomKey,
@@ -12,7 +13,7 @@ import {
   publicJob,
   api,
 } from "../platform/core.mjs";
-import { context, output, jobID, submitJob } from "../chat/jobs.mjs";
+import { context, output, jobID, submitJob, supportsThinking } from "../chat/jobs.mjs";
 import { replyProblems, serverReplyError, visibleReplyError } from "../chat/errors.mjs";
 const secret = btoa("a".repeat(32));
 test("chat errors explain the known cause and hide unexpected provider details", () => {
@@ -97,28 +98,59 @@ test("job output requires a completed, nonempty reply", () => {
   for (const result of [reply, [reply]]) {
     assert.deepEqual(output({ status: "COMPLETED", output: result }), { text: "Hello from vLLM" });
   }
+  assert.throws(() => output({
+    status: "COMPLETED",
+    output: [{ choices: [{ finish_reason: "length", message: { content: "", reasoning_content: "internal reasoning" } }] }],
+  }), { message: replyProblems.thinkingLimit });
   assert.throws(() => output({ status: "COMPLETED", output: [{ error: { message: "startup failure" } }] }));
 });
-test("submit a vLLM chat completion through the existing Runpod queue", async () => {
+test("Runpod chat only sends thinking settings for supported models", async () => {
   const originalFetch = globalThis.fetch;
+  const qwen4 = "OS-Software/Qwen4-35B-A3B-Uncensored-Heretic-v2-GGUF";
+  const requests = [];
   globalThis.fetch = async (url, request) => {
     assert.equal(url, "https://api.runpod.ai/v2/endpoint1/run");
     assert.equal(request.headers.Authorization, "Bearer key");
     const { input } = JSON.parse(request.body);
     assert.equal(input.openai_route, "/v1/chat/completions");
-    assert.equal(input.openai_input.model, RUNPOD_MODEL);
-    assert.equal(input.openai_input.max_tokens, 16);
+    requests.push(input.openai_input);
     assert.deepEqual(input.openai_input.messages.at(-1), { role: "user", content: "Hello" });
     return Response.json({ id: "job-1" });
   };
   try {
     const env = { ENDPOINT: "endpoint1", INFERENCE_KEY: "key", MODEL_NAME: RUNPOD_MODEL };
-    assert.equal(await submitJob(env, [{ role: "user", content: "Hello" }], 16), "job-1");
+    const messages = [{ role: "user", content: "Hello" }];
+    assert.equal(await submitJob(env, messages, { thinking: true }), "job-1");
+    const ggufEnv = { ...env, MODEL_NAME: qwen4 };
+    assert.equal(supportsThinking(env), false);
+    assert.equal(supportsThinking(ggufEnv), true);
+    assert.equal(supportsThinking({ ...ggufEnv, PROVIDER: "modal" }), false);
+    await submitJob(ggufEnv, messages);
+    await submitJob(ggufEnv, messages, { thinking: true });
+    assert.equal(requests[0].model, RUNPOD_MODEL);
+    assert.equal(requests[0].extra_body, undefined);
+    assert.deepEqual(requests.map((request) => request.max_tokens), [512, 512, 1536]);
+    assert.equal(requests[1].chat_template_kwargs, undefined);
+    assert.equal(requests[2].chat_template_kwargs, undefined);
+    assert.deepEqual(requests[1].extra_body, { chat_template_kwargs: { enable_thinking: false } });
+    assert.deepEqual(requests[2].extra_body, {
+      chat_template_kwargs: { enable_thinking: true },
+      reasoning_budget_tokens: 1024,
+    });
   } finally {
     globalThis.fetch = originalFetch;
   }
 });
 const msg = (role, text) => ({ role, parts: [{ type: "text", text }] });
+test("history cursor keeps older pages stable when messages arrive", () => {
+  const all = Array.from({ length: pageSize + 2 }, (_, i) => ({ id: String(i) }));
+  const recent = historyPage(all);
+  assert.equal(recent.length, pageSize);
+  const older = historyPage([...all, { id: "later" }], recent[0].id);
+  assert.deepEqual([...older, ...recent], all);
+  assert.deepEqual(historyPage(all, older[0].id), []);
+  assert.equal(historyPage(all, "missing"), null);
+});
 test("turns stay bounded and alternate", () => {
   const history = [msg("user", "a"), msg("assistant", "b"), msg("user", "c")];
   assert.equal(context(history).length, 3);

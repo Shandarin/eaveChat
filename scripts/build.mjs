@@ -14,7 +14,14 @@ for (const name of ["chat"]) {
       minify: "esbuild",
       cssCodeSplit: false,
       lib: { entry: "web/" + name + ".jsx", formats: ["iife"], name: "EaveUI" },
-      rollupOptions: { output: { inlineDynamicImports: true } },
+      rollupOptions: {
+        output: { inlineDynamicImports: true },
+        onwarn(warning, warn) {
+          // The chat bundle runs entirely in the browser.
+          if (warning.code === "MODULE_LEVEL_DIRECTIVE" && warning.message.includes('"use client"')) return;
+          warn(warning);
+        },
+      },
     },
   });
   const output = (Array.isArray(result) ? result[0] : result).output;

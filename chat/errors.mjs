@@ -13,12 +13,15 @@ export const replyProblems = {
   invalidResponse: "Runpod 返回的数据格式有误，请稍后重试。",
   request: "服务器没能处理这次请求，请稍后重试。",
   empty: "服务器没有返回可显示的回复，请重试。",
+  thinkingLimit: "模型用完了生成额度，未返回正文。请简化问题后重试。",
   inference: "Runpod 报告推理失败，但没有可确认的具体原因。",
   memory: "GPU 显存不够，请缩短对话后再试。",
   systemMemory: "服务器内存不够，请稍后重试。",
   gpuUnavailable: "Runpod 暂时没有可用的 GPU，请稍后重试。",
   modelNotFound: "Runpod 找不到配置的模型，请检查端点的模型设置。",
   startup: "模型在启动时出错，请查看 Runpod 端点的日志。",
+  tokenizer: "当前推理镜像不支持模型的分词器，请检查镜像版本。",
+  probeArguments: "Runpod 推理镜像拒绝了验证请求的参数，请检查部署器与推理镜像的版本。",
   contextLimit: "这段对话太长，模型处理不了，请缩短消息后再试。",
   canceled: "这次回复已取消，可以重新发送。",
   tooLong: "消息太长了，请缩短后再发。",
@@ -26,6 +29,9 @@ export const replyProblems = {
   blank: "请先输入消息。",
   unknown: "这次错误的具体原因未能确认。",
 };
+
+// COMPLETED is an error only when the response fails output validation.
+export const terminalRunpodStatuses = new Set(["FAILED", "TIMED_OUT", "CANCELLED", "COMPLETED"]);
 
 export function visibleReplyError(error) {
   const message = typeof error === "string" ? error : error?.message;
@@ -38,6 +44,9 @@ export function visibleReplyError(error) {
 export function runpodFailureText(detail) {
   const message = typeof detail === "string" ? detail : detail?.message;
   if (typeof message !== "string") return undefined;
+  if (/unexpected keyword argument ['"]chat_template_kwargs['"]/i.test(message))
+    return replyProblems.probeArguments;
+  if (/unknown pre-tokenizer type/i.test(message)) return replyProblems.tokenizer;
   if (/(?:cuda|gpu)[^\n]{0,80}out of memory|\bcuda_error_out_of_memory\b/i.test(message))
     return replyProblems.memory;
   if (/out of memory/i.test(message)) return replyProblems.systemMemory;

@@ -8,10 +8,14 @@
   },
   "scripts": {
     "build": "node scripts/build.mjs",
+    "test:worker": "node tests/chat.worker.mjs",
+    "test:chat": "node tests/chat.browser.mjs",
     "test": "node --test tests/*.test.mjs && python3 -m unittest discover -s tests -p 'test_*.py'",
     "deploy": "npm run build && wrangler deploy --config platform/wrangler.jsonc"
   },
   "dependencies": {
+    "@assistant-ui/react": "0.15.40",
+    "@assistant-ui/react-markdown": "0.14.27",
     "@cloudflare/ai-chat": "0.9.3",
     "agents": "0.17.4",
     "ai": "6.0.197",
@@ -20,6 +24,8 @@
     "zod": "4.4.3"
   },
   "devDependencies": {
+    "miniflare": "5.20261207.1",
+    "playwright": "1.62.1",
     "vite": "6.3.6",
     "wrangler": "^4.80.0"
   }

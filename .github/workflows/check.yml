@@ -13,4 +13,7 @@ jobs:
       - run: npm ci
       - run: npm test
       - run: npm run build
+      - run: npm run test:worker
+      - run: npx playwright install --with-deps chromium
+      - run: npm run test:chat
       - run: npx wrangler deploy --dry-run --config platform/wrangler.jsonc

@@ -1,0 +1,1 @@
+ALTER TABLE jobs ADD COLUMN provider TEXT NOT NULL DEFAULT 'runpod';
