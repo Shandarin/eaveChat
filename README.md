@@ -1,18 +1,100 @@
 # EaveChat
 
-面向个人用户的自部署文字助手。访问创建页，选择 Cloudflare Workers AI 或 Runpod 进行推理。聊天网站部署在自己的 Cloudflare 账户中，完成后获得独立网址和访问密钥。公开向导位于同级 eaveChat-page 目录，本目录包含共享部署器、用户聊天应用和测试。
+用 EaveChat，你可以在自己的 Cloudflare 账户里部署一个私人文字聊天网站。模型可以运行在 Cloudflare Workers AI 上，也可以运行在你自己的 Runpod GPU 端点上。部署完成后，你会得到独立的聊天网址和访问密钥。即使安装平台随后下线，聊天网站仍能运行。
 
-## 谁需要做什么
+在浏览器中打开部署向导就能开始，无需安装 Node、关联 GitHub、运行 Docker 或编译源码。
 
-**产品运营者**完成下面的一次性发布。**最终用户**只需要浏览器，以及已启用 Workers 的 Cloudflare 账户。选择 Runpod 时还需要具备 Serverless GPU 额度的 Runpod 账户。部署会产生真实云费用。
+如果你要为其他人提供部署向导，请从下文的「发布共享部署器」开始。本仓库包含部署器、聊天应用和测试，公开向导在同级的 eaveChat-page 目录。
 
-### 1. 发布共享部署器
+## 创建自己的聊天网站
 
-未指定模型的旧版 Runpod 客户端默认使用 Runpod Hub 的官方 vLLM worker。部署器通过 Runpod GraphQL 将 Hugging Face 的 `Qwen/Qwen2.5-3B-Instruct` 附加为托管缓存模型。Transformers 权重通过 vLLM 的托管缓存加载。GGUF 使用 Runpod Hub 的 llama.cpp Worker，按模型目录指定的文件加载。部署器创建专属端点后发送一次推理请求，收到回复才标记就绪。Cloudflare Workers AI 保留独立的模型列表。
+先在 Cloudflare 启用 Workers 和 workers.dev 子域名。打开向导，选择模型，填写目标账户的 Account ID 和 Workers Admin Token。旧版控制台中对应的权限是 Workers Scripts Edit。
 
-EaveChat 的 Runpod 模型目录配对模型权重与运行时。新增模型时，在 `platform/runpod-catalog.mjs` 选定模型文件和 GPU，在 `platform/core.mjs` 维护同一 Hub 发布对应的镜像、发布 ID 和最低 CUDA 版本。Qwen4 使用支持其分词器的 llama.cpp b13043，验证请求通过 `extra_body` 传递聊天模板选项。需要其他运行时、额外控制向量或手动配置分片的模型在适配前不开放自动部署。发布新模型前，用目标 GPU 完成一次冷启动推理验证。
+推理凭据取决于你选择的服务。
 
-使用 Node.js 24、npm、Python 3.10+。在项目根目录执行：
+| 推理服务 | 需要准备的凭据 | 提交前要检查的设置 |
+|---|---|---|
+| Workers AI | 目标 Cloudflare 账户的推理 Token | 向导只列出已映射到官方目录的模型，不会创建 Runpod 端点 |
+| Runpod | 有 Serverless GPU 额度的账户和部署 Key | 部署 Key 需要通过 GraphQL 创建端点、通过 REST 查看和删除端点。可以另填一把推理 Key，授权它调用即将创建的端点 |
+
+如果只填一把 Runpod Key，部署器和聊天网站都会用它。请确认这把 Key 同时具备管理和推理权限。
+
+**提交前先核对费用。** 部署器会发送一次真实的推理请求，收到回复后才显示「已就绪」。使用 Runpod 时，检查 GPU 型号、每个 Worker 使用的 GPU 数量、常驻和最大 Worker 数量，以及空闲超时。常驻 Worker 即使空闲也可能计费，页面上的月费估算不会限制实际支出。
+
+提交后请保存私密管理链接和访问密钥。
+
+| 信息 | 用途 |
+|---|---|
+| 私密管理链接 | 换个标签页继续部署、清理失败的任务，或日后升级实例 |
+| 聊天网址和访问密钥 | 实例就绪后登录聊天网站。请在关闭页面前保存密钥 |
+| 只读进度链接 | 让别人查看进度，避免分享管理权限 |
+
+关闭向导不会中断 Workflow。首次登录聊天网站后，你可以撤销 Cloudflare 部署 Token。请保留聊天 Worker 使用的推理凭据，尤其是兼作推理凭据的 Runpod 部署 Key。
+
+## 部署中断了怎么办
+
+### 创建端点时超时
+
+先按向导显示的实例名称去 Runpod 查找端点。部署器在发出创建请求前就会记录这次尝试。如果没有收到明确的创建结果，它会暂停，避免重复创建付费资源。
+
+找到端点后，在向导中填写端点 ID 继续。部署器会核对 ID、实例名称和官方 Worker 镜像。确认 Runpod 没有创建端点后，才在新标签页重新开始。
+
+### 验证时断线或报错
+
+收到 Runpod 验证任务编号后，部署器会先加密保存编号，再查询结果。只要临时凭据仍然有效，推理密钥也没变，点击「继续部署」就会先查询原任务。
+
+如果 Runpod 已将任务标记为取消、失败或超时，向导会显示原因。修正配置后再继续，部署器会在原端点上发起一次新的验证。
+
+### 放弃未完成的部署
+
+在向导里输入实例名称，确认清理。你可以换用新的管理凭据，原凭据过期后需要重新填写。部署器只会自动删除带有本次部署标签的 Cloudflare Worker。旧实例若没有标签，请到 Cloudflare 控制台核对后手动处理。删除端点后，再到 Runpod 账单核对是否还有费用。
+
+## 管理已交付的实例
+
+### 升级或调整算力
+
+打开私密管理链接，重新提供本次操作需要的凭据，即可升级聊天 Worker。平台在交付时已删除临时管理凭据。对于部署器创建的 Runpod 端点，还可以修改 GPU、常驻和最大 Worker 数量以及空闲超时（Idle Timeout）。
+
+### 重置访问密钥
+
+如果丢失访问密钥，生成 32 个随机字节，编码成 长度为 64 个字符的小写十六进制字符串。把这串文本作为新密钥，对文本计算 SHA-256，将十六进制摘要写入 Cloudflare Worker Secrets 的 OWNER_HASH。
+
+旧会话会在下一次 HTTP 身份验证时失效。已经打开的连接需要单独关闭。升级现有 Worker 时，部署器会继承当前的 `OWNER_HASH`。
+
+### 停用网站
+
+先在聊天页导出需要保留的记录。如果使用 Runpod，到 Runpod 控制台删除对应端点。然后撤销推理凭据，在 Cloudflare 删除聊天 Worker 和 Durable Object 存储。关闭网页或清空聊天记录都不会停止云资源计费。
+
+## 聊天记录存在哪里
+
+浏览器和 iOS 客户端只向你的聊天 Worker 发送消息。Worker 从 Secret 读取推理凭据，选取最近的完整对话轮次发给模型，以限制上下文长度和显存占用。等模型生成完整回复后，Worker 再把回复传给客户端。
+
+聊天网站用 React 和 assistant-ui 显示消息、接收输入。useAgentChat 连接运行 AIChatAgent 的 Durable Object，单个私人对话保存在其中的 SQLite 数据库里。刷新后可以继续聊天。网页和新版 iOS 每次读取 50 条消息，往前翻可以加载更早的记录。导出时会读取全部历史，网页提供 JSON 文件。
+
+**当前版本没有端到端加密。** Cloudflare 和你选择的推理服务都会处理对话内容。
+
+### 清除数据与日志
+
+在网页打开「聊天设置」，在 iOS 打开「更多操作」。清除本机数据前，请先保存访问密钥和私密管理链接。
+
+| 操作 | 删除什么 | 保留什么 |
+|---|---|---|
+| 清空全部聊天记录 | 当前对话的 Durable Object 存储，包括历史消息和流式缓存 | 实例、访问密钥、已导出的文件、服务商日志和平台恢复副本 |
+| 清除本机数据 | 网页清除当前站点的系统提示词、主题、草稿和登录 Cookie。iOS 删除本机钥匙串中的连接信息 | 服务器上的聊天记录 |
+
+清空聊天记录后，在线网页会收到通知，离线设备需要重新载入。
+
+新版部署器和聊天 Worker 显式关闭了 Workers Observability。已交付的聊天实例需要升级才能应用这一设置。应用只保留分类后的推理错误。
+
+Runpod 普通聊天任务的存活时间（TTL）从提交时算起，为 15 分钟。部署验证任务沿用服务商默认值，便于中断后恢复。TTL 不决定端点日志保留多久，第三方镜像和云平台仍可能记录数据。
+
+## 发布共享部署器
+
+运营者需要一个 Cloudflare 账户，可以与用户部署聊天网站的账户不同。把共享部署器和公开安装页发布到同一个运营者账户。默认情况下，安装页通过 Pages Service Binding 调用部署器。
+
+### 首次发布 Worker
+
+准备 Node.js 24、npm、Python 3.10+ 和 OpenSSL。在部署器仓库根目录运行以下命令。已有安装数据库时，只运行前三行，然后按下一节检查表结构。
 
 ```bash
 npm ci
@@ -21,7 +103,7 @@ npx wrangler login
 npx wrangler d1 create eavechat-installs
 ```
 
-在 `platform/wrangler.jsonc` 中把 `database_id` 替换为安装数据库的 ID。首次部署创建数据库，更新时复用已有数据库。平台运营者账户和最终用户账户可以不同。
+将创建数据库时返回的 ID 填入 `platform/wrangler.jsonc` 的 `database_id`。新库用 `platform/schema.sql` 建表。下面代码块的最后一行会生成新的 VAULT_KEY 并写入 Worker Secret，**只在首次配置时运行**。
 
 ```bash
 npx wrangler d1 execute eavechat-installs --remote --config platform/wrangler.jsonc --file platform/schema.sql
@@ -29,15 +111,23 @@ npm run deploy
 openssl rand -base64 32 | npx wrangler secret put VAULT_KEY --config platform/wrangler.jsonc
 ```
 
-保存 VAULT_KEY。它用于加密任务中的临时凭据，轮换前须等待活动任务结束。部署器默认只通过 Pages Service Binding 接入。
+妥善保管 VAULT_KEY。部署器用它加密临时凭据。更新部署器时保留原密钥，需要轮换时先等所有活动任务结束。
 
-升级已有安装数据库时，若 `jobs` 表尚无 `model` 列，发布新 Worker 前执行一次 `platform/add-job-model.sql`。全新数据库由 `platform/schema.sql` 建好该列。
+### 升级已有 D1 数据库
 
-若已有数据库的 `jobs` 表尚无 `runpod_settings` 列，同样在发布前执行一次 `platform/add-runpod-settings.sql`。向导选定的 GPU 和 Worker 设置随自动部署任务保存。
+升级时复用原数据库。`platform/schema.sql` 已为新库建好下列字段。若使用旧库，先检查 `jobs` 表，只对缺失的列各执行一次对应脚本。
 
-### 2. 发布公开安装页
+| 缺少的列 | 迁移脚本 |
+|---|---|
+| `model` | `platform/add-job-model.sql` |
+| `runpod_settings` | `platform/add-runpod-settings.sql` |
+| provider | `platform/add-provider.sql` |
 
-页面构建会从同级 `eaveChat-worker` 读取模型和 GPU 目录。保留两个目录的同级结构，在同一 Cloudflare 账户中，从 `eaveChat-page` 执行：
+确认 `jobs` 表包含这些列后，运行上面的 npm run deploy 发布 Worker，跳过生成 VAULT_KEY 的命令。部署器会把选定的模型、GPU 和 Worker 设置保存在任务记录里。
+
+### 发布公开安装页
+
+向导在构建时会读取 `eaveChat-worker` 中的模型和 GPU 配置，请将两个仓库放在同一父目录下。进入 `eaveChat-page` 运行以下命令。已有 Pages 项目时跳过创建项目这一步。如果要启用 Cloudflare OAuth，先完成下一节的配置再构建。
 
 ```bash
 npm ci
@@ -46,37 +136,38 @@ npx wrangler pages project create eavechat-page
 npx wrangler pages deploy dist --project-name eavechat-page
 ```
 
-公开地址以 Pages 输出为准。Pages 的同源 /jobs 接口通过 INSTALLER 绑定访问 eavechat-installer。确认生产环境绑定已生效后，用测试账户验收；预览环境如需运行安装任务，应绑定测试部署器。
+以 Pages 输出的地址为准。确认生产环境的 /jobs 请求能通过 INSTALLER 绑定访问 eavechat-installer，再用测试账户验收。预览环境需要运行安装任务时，请绑定测试部署器。
 
-### 3. 用户创建聊天实例
+### 可选的 Cloudflare OAuth 授权
 
-1. 在公开页选择模型，输入 Cloudflare Account ID 和目标账户的 Workers Admin Token。Workers AI 需要目标账户的推理 Token，Runpod 需要部署 Key。旧版 Cloudflare 界面可选 Workers Scripts Edit。启用 workers.dev 子域名。Runpod 部署 Key 需具备 GraphQL 端点创建和 REST 端点查看、清理权限。独立推理 Key 选填。留空时部署 Key 同时用于管理和推理，必须具备这两类权限。用于推理的 Key 必须能调用随后创建的端点。
-2. 提交后私下保存管理链接和聊天访问密钥。关闭页面后 Workflow 继续。管理链接可在新标签页继续部署或清理。分享进度时使用只读链接。
-3. 首次测试回复通过后，打开聊天网址并登录。可以撤销 Cloudflare 部署 Token。请保留写入聊天 Worker 的推理凭据。Runpod 单 Key 安装使用部署 Key 进行推理。已交付实例的日常聊天独立于安装平台。
+如果希望用户在向导里授权部署，可以[注册 Cloudflare OAuth 客户端](https://developers.cloudflare.com/fundamentals/oauth/create-an-oauth-client/)。未配置 OAuth 时，用户手动填写 Token。
 
-## 数据流与实现
+1. 注册公共客户端，选用 Authorization Code 和 PKCE S256，将 token endpoint authentication method 设为 none。
+2. 把 Pages 来源加入允许的 CORS origin。精确登记回调地址，路径为该来源下的 /oauth-callback.html。
+3. 从 Cloudflare OAuth scopes 目录查找目标账户 Workers Scripts Edit 对应的 scope ID，只申请部署所需的权限。
+4. 构建 Pages 前设置 VITE_CF_OAUTH_CLIENT_ID 和 VITE_CF_WORKER_SCRIPT_SCOPE。
 
-| 部分 | 运行位置 | 状态 |
-|---|---|---|
-| React/Vite 创建向导、Worker API、Workflows | 运营者的 Cloudflare | D1 记录资源清单、状态和加密的临时凭据；成功或清理后立即删除密文，过期密文由定时任务清除 |
-| React、assistant-ui、AIChatAgent | 用户的 Cloudflare | assistant-ui 负责消息展示与输入，useAgentChat 连接用户的 Durable Object。单个私人对话保存在 SQLite，支持刷新续聊与 JSON 导出 |
-| 聊天模型 | 用户选择的 Workers AI 或 Runpod | 根据本轮上下文生成回复，完成后返回文本 |
+向导只在当前页面的内存里处理授权码、PKCE verifier 和 access token，不申请离线刷新权限。部署器收到临时凭据后会加密保存。
 
-客户端只向用户的聊天 Worker 发消息。推理凭据放在 Worker Secret。网页和新版 iOS 每次读取 50 条消息，可按需加载更早的记录。导出读取完整历史。消息历史会截取最近的完整轮次以控制上下文和显存；写入历史的数据与发送到模型的上下文长度不同。聊天 Worker 等待推理完成后传输完整回复。Cloudflare 和选用的推理服务会处理请求。自部署不等于端到端加密。
+### 部署器保存哪些数据
 
-`scripts/build.mjs` 将聊天页面与聊天 Worker 在发布时一次构建，用 Wrangler 生成可上传的模块。最终用户无须安装 Node、链接 GitHub、运行 Docker 或编译源码。
+运营者的 Cloudflare 账户运行 React/Vite 向导、Worker API 和 Workflows。D1 记录资源清单、任务状态和加密的临时凭据。任务成功或清理完成后，部署器立即删除凭据密文。定时任务负责清除过期密文。
 
-## 成本、失败与移交
+每个 Cloudflare 节点按来源 IP 限制新任务，每分钟约 5 次。重试同一个任务不占用新任务额度。
 
-- Runpod 的 GPU 型号、每个 Worker 的 GPU 数量及运行时由模型目录和部署设置决定，详见 `platform/runpod-catalog.mjs` 和 `platform/core.mjs`。部署前核对常驻数量、最大数量和空闲超时。常驻 Worker 空闲时也可能计费。费用试算不构成月费上限。Workers AI 不创建 Runpod 端点。
-- 提交端点创建请求前会持久化创建意图。若请求超时且状态不明，向导不会自动再开一个端点。按任务显示的名称在 Runpod 核对；已有端点可填写 ID 恢复，后台验证端点 ID、任务名称和官方 worker 镜像。确认云端未创建时可在新标签页重新开始。
-- 收到验证任务编号后，部署器会在首次查询前将编号写入加密凭据。临时凭据还有效且推理密钥不变时，继续部署会先检查原任务。Runpod 报告验证任务取消、失败或超时后，部署器会结束本次验证并显示终态。修正端点配置后，继续部署会在已关联端点上发起新的验证。
-- 失败后可在向导清理本次部署。输入实例名称确认，可随时更换管理凭据，过期后需要重新填写。Cloudflare Worker 必须带有本次部署标签才会自动删除。旧任务若遇到无标签的 Worker，请在 Cloudflare 控制台核对并处理。端点删除请求返回后仍应在 Runpod 账单中核对残余费用。
-- 安装器对每个 Cloudflare 节点上的新任务按来源 IP 限流，每分钟约 5 次。已有任务的幂等重试不计入该限制。
-- 完成交付后平台已丢弃管理凭据。结束使用时，若使用 Runpod，先从 Runpod 控制台删除对应端点。撤销推理凭据，在 Cloudflare 删除相应 Worker 和 Durable Object 存储。删除前可从聊天页导出记录。平台域名下线或平台账户停用不影响已经交付的聊天网址。
-- 访问密钥丢失时，可在用户自己的 Cloudflare Worker Secrets 中将 OWNER_HASH 更新为新随机 32 字节十六进制密钥的 SHA-256 十六进制摘要。升级现有 Worker 会继承其当前的 `OWNER_HASH`。旧会话将在下一次 HTTP 身份验证时失效；已建立的连接需要关闭。
+## 维护模型目录
 
-## 开发验证
+Workers AI 有独立的模型列表。要核对 Runpod 模型推荐的 GPU 型号与数量，查看 `platform/runpod-catalog.mjs`。`platform/core.mjs` 负责把模型配置和用户选择的算力设置组装成端点创建请求。
+
+旧版 Runpod 客户端没有指定模型时，部署器默认使用 Runpod Hub 的官方 vLLM Worker，通过 Runpod GraphQL 把 Hugging Face 上的 `Qwen/Qwen2.5-3B-Instruct` 添加为托管缓存模型。vLLM 从托管缓存加载 Transformers 权重。GGUF 模型由 Runpod Hub 的 llama.cpp Worker 加载，文件名取自模型目录。
+
+新增模型时，在 `platform/runpod-catalog.mjs` 选择模型文件和 GPU，在 `platform/core.mjs` 填写同一 Hub 版本对应的镜像、发布 ID 和最低 CUDA 版本。Qwen4 使用支持其分词器的 llama.cpp b13043，验证请求通过 `extra_body` 传递聊天模板选项。
+
+需要其他运行时、额外控制向量或手动配置分片的模型，完成适配后再开放自动部署。发布前用目标 GPU 做一次冷启动推理验证。旧 GPU 构建工作流和代码仅用于维护旧端点，已交付的端点继续使用原版本。
+
+## 开发与测试
+
+`scripts/build.mjs` 同时构建聊天页面和聊天 Worker，再用 Wrangler 生成可上传的模块。要在本地检查部署器，运行以下命令。
 
 ```bash
 npm ci
@@ -85,20 +176,13 @@ npm run build
 npx wrangler deploy --config platform/wrangler.jsonc --dry-run
 ```
 
-构建后运行 `npm run test:worker`，在本地 Miniflare 中用模拟推理验证 SQLite 消息分页和完整导出。运行 `npm run test:chat` 验证聊天页。在同级 `eaveChat-page` 中依次运行 `npm ci`、`npm test`、`npm run build`、`npm run test:browser`，验证费用计算、语言切换、部署提交和状态轮询。首次运行可用 `npx playwright install chromium` 安装测试浏览器，或将环境变量 `CHROME_CHANNEL` 设为 `chrome` 使用本机 Chrome。两套浏览器测试均模拟云端请求，不创建资源或调用实际推理服务。
+第一次运行浏览器测试前，用 `npx playwright install chromium` 安装 Chromium，或把环境变量 `CHROME_CHANNEL` 设为 `chrome`，使用本机 Chrome。
 
-两个仓库的 GitHub Actions 在构建后运行各自的 Playwright 测试。Pages 工作流从 `Shandarin/EaveChat` 默认分支读取 `platform/runpod-catalog.mjs`，需要该文件已提交且工作流可读取。
+- 在部署器仓库构建后，运行 `npm run test:worker`，用 Miniflare 和模拟推理检查 SQLite 消息分页与完整导出。运行 `npm run test:chat` 检查聊天页。
+- 在同级 `eaveChat-page` 中依次运行 `npm ci`、`npm test`、`npm run build`、`npm run test:browser`，检查费用计算、语言切换、部署提交和状态轮询。
 
-测试覆盖部署任务的正常交付、重复提交、模糊创建结果、凭据加密隔离、过期/失败策略及推理请求和响应格式验证。云账户权限、缓存挂载、真实冷启动和费用须在自己的云账户中验证。旧的 GPU 构建工作流和代码留作旧端点维护。已交付端点继续运行自己的既有版本。
+两个仓库的 GitHub Actions 都在构建后运行 Playwright。Pages 工作流从 `Shandarin/EaveChat` 默认分支读取 `platform/runpod-catalog.mjs`，请确认文件已提交，工作流也有读取权限。
+
+自动化测试覆盖正常交付、重复提交、端点创建结果不明、凭据加密隔离、任务过期和失败处理，以及推理请求和响应格式。两套浏览器测试都模拟云端请求，不创建云资源，也不调用真实推理服务。账户权限、缓存挂载、冷启动和实际费用仍需在自己的云账户中验证。
 
 官方参考：[Cloudflare Agents](https://developers.cloudflare.com/agents/) · [Cloudflare Workflows](https://developers.cloudflare.com/workflows/) · [Runpod 管理凭据](https://docs.runpod.io/get-started/credentials) · [Runpod 模型缓存](https://docs.runpod.io/serverless/endpoints/model-caching) · [Runpod vLLM](https://docs.runpod.io/serverless/vllm/get-started) · [聊天模型](https://huggingface.co/Qwen/Qwen2.5-3B-Instruct)
-
-## 多供应商部署与升级
-
-已有 D1 数据库升级此版本前执行一次 `platform/add-provider.sql`。新数据库使用完整的 `platform/schema.sql`。管理链接持有人可重新提供本次操作所需的凭据，升级当前聊天 Worker。Runpod 自动创建的端点支持修改 GPU、常驻和最大 workers、Idle Timeout。Workers AI 仅列出已映射到官方目录的模型。
-
-### 可选 Cloudflare OAuth
-
-在 Cloudflare 注册公共客户端，使用 Authorization Code、PKCE S256 和 token endpoint authentication method none。登记 Pages 来源为允许的 CORS origin，将该来源的 /oauth-callback.html 注册为精确回调地址。通过 Cloudflare OAuth scopes 目录确认与目标账户 Workers Scripts Edit 对应的 scope ID。只注册此部署需要的权限。构建 Pages 前设置 VITE_CF_OAUTH_CLIENT_ID 和 VITE_CF_WORKER_SCRIPT_SCOPE。未配置时向导使用手动 Token。部署授权码、PKCE verifier 和 access token 仅在当前页面内存中处理，部署器沿用已有的临时加密凭据机制。不申请离线刷新权限。
-
-[注册 Cloudflare OAuth 客户端](https://developers.cloudflare.com/fundamentals/oauth/create-an-oauth-client/)

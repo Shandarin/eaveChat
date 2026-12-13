@@ -26,7 +26,7 @@ export async function jobAPI(env, method, path, data) {
     throw Object.assign(new Error("推理服务请求失败 (" + response.status + ")"), {
       runpodStatus: response.status,
       runpodAction: path.split("/")[0],
-      runpodDetail: detail?.error ?? detail?.message,
+      runpodProblem: runpodFailureText(detail?.error ?? detail?.message),
     });
   }
   return response.json().catch((error) => {
@@ -39,7 +39,7 @@ export function supportsThinking(env) {
   return !env.PROVIDER && Boolean(MODEL_GPUS[env.MODEL_NAME]?.thinkingBudget);
 }
 
-export async function submitJob(env, messages, { systemPrompt = "", thinking = false } = {}) {
+export async function submitJob(env, messages, { systemPrompt = "", thinking = false, verification = false } = {}) {
   if (typeof systemPrompt !== "string" || systemPrompt.length > 4096) throw new Error("系统提示词最多 4096 字");
   const thinkingBudget = supportsThinking(env) ? MODEL_GPUS[env.MODEL_NAME].thinkingBudget : 0;
   const enableThinking = thinkingBudget > 0 && thinking === true;
@@ -67,7 +67,10 @@ export async function submitJob(env, messages, { systemPrompt = "", thinking = f
         },
       }
     : { messages, ...(systemPrompt.trim() && { systemPrompt }) };
-  const job = await jobAPI(env, "POST", "run", { input });
+  // Chat polls for 12 minutes. Deployment probes must survive longer workflow retries.
+  const job = await jobAPI(env, "POST", "run", verification ? { input } : {
+    input, policy: { ttl: 15 * 60_000 },
+  });
   if (typeof job?.id !== "string" || !safeID.test(job.id))
     throw new Error(runpodFailureText(job?.error) ?? replyProblems.noReceipt);
   return job.id;

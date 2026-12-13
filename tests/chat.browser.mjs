@@ -21,6 +21,7 @@ try {
     { id: "one", role: "user", parts: [{ type: "text", text: "**原文**" }] },
     { id: "two", role: "assistant", parts: [{ type: "text", text: "**历史回复**" }] },
   ];
+  let deletes = 0, logouts = 0;
   await page.route("**/*", route => {
     const path = new URL(route.request().url()).pathname;
     if (path === "/") return route.fulfill({
@@ -32,6 +33,15 @@ try {
     if (path === "/app.js") return route.fulfill({ contentType: "text/javascript", body: bundle.js });
     if (path === "/icon.png") return route.fulfill({ contentType: "image/png", body: Buffer.from(bundle.icon, "base64") });
     if (path === "/login") return route.fulfill({ status: 204, headers: { "X-EaveChat-Thinking": "1" } });
+    if (path === "/logout") {
+      logouts++;
+      return route.fulfill({ status: 204 });
+    }
+    if (path.endsWith("/history") && route.request().method() === "DELETE") {
+      if (++deletes === 1) return route.fulfill({ status: 503 });
+      history.length = 0;
+      return route.fulfill({ status: 204 });
+    }
     if (path.endsWith("/get-messages")) {
       const query = new URL(route.request().url()).searchParams;
       const paged = query.has("page") || route.request().headers()["x-eavechat-page"];
@@ -89,7 +99,7 @@ try {
   await page.getByRole("button", { name: "发送消息" }).click();
   await page.locator("pre code").waitFor();
   assert.equal(requests[0].parts[0].text, "示例");
-  assert.equal(sizes[0], pageSize);
+  assert.equal(sizes[0], 1);
   assert.deepEqual(requests[0].metadata, { systemPrompt: "用中文回答", thinking: true });
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
   await page.screenshot({ path: "build/chat-mobile.png" });
@@ -114,6 +124,24 @@ try {
   await page.getByRole("alert").waitFor();
   assert.equal(await input.inputValue(), "新的草稿");
   await page.screenshot({ path: "build/chat-dark.png" });
+  await page.getByText("聊天设置").click();
+  const clear = page.getByRole("button", { name: "清空全部聊天记录" });
+  page.once("dialog", dialog => dialog.dismiss());
+  await clear.click();
+  assert.equal(deletes, 0);
+  page.on("dialog", dialog => dialog.accept());
+  await clear.click();
+  await page.getByText("无法确认记录已清空，请刷新核对。").waitFor();
+  await page.getByText("旧消息0", { exact: true }).waitFor();
+  await clear.click();
+  await page.getByText("已清空全部聊天记录").waitFor();
+  await page.locator("article").first().waitFor({ state: "detached" });
+  assert.equal(await page.evaluate(() => localStorage.getItem("systemPrompt")), "用中文回答");
+  await page.getByRole("button", { name: "清除本机数据" }).click();
+  await page.getByLabel("访问密钥").waitFor();
+  assert.equal(logouts, 1);
+  assert.equal(deletes, 2);
+  assert.equal(await page.evaluate(() => localStorage.length), 0);
   assert.deepEqual(errors, []);
   console.log("Chat browser checks passed");
 } finally {

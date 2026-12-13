@@ -39,6 +39,21 @@ test("chat errors explain the known cause and hide unexpected provider details",
     message: replyProblems.contextLimit,
   });
 });
+test("Runpod errors discard raw response text and only shorten chat TTL", async t => {
+  const env = { ENDPOINT: "test", INFERENCE_KEY: "mock" };
+  const policies = [];
+  t.mock.method(globalThis, "fetch", async (_, request) => {
+    policies.push(JSON.parse(request.body).policy);
+    return Response.json({ error: "CUDA out of memory. Private prompt" }, { status: 500 });
+  });
+  for (const verification of [false, true]) {
+    await assert.rejects(submitJob(env, [], { verification }), error => {
+      assert.doesNotMatch(JSON.stringify(error), /Private prompt/);
+      return serverReplyError(error) === replyProblems.memory;
+    });
+  }
+  assert.deepEqual(policies, [{ ttl: 900000 }, undefined]);
+});
 test("the error identifies which Runpod setting is missing", async () => {
   await assert.rejects(submitJob({}, []), { message: replyProblems.noEndpoint });
   await assert.rejects(submitJob({ ENDPOINT: "endpoint1" }, []), { message: replyProblems.noKey });

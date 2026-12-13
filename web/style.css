@@ -101,11 +101,15 @@ button:disabled {
 }
 .chat header { padding-inline: var(--gutter); }
 .chat-settings {
+  overflow-y: auto;
+  max-height: 40dvh;
   width: min(696px, calc(100% - 2 * var(--gutter)));
   margin: 16px auto 0;
   font-weight: 600;
   font-size: 14px;
 }
+.privacy-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; }
+.privacy-actions .link { color: var(--alert); }
 .chat-settings textarea {
   display: block;
   margin-top: 6px;

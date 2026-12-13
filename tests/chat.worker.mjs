@@ -57,6 +57,17 @@ try {
   assert.deepEqual([...earlier, ...recent], all);
   assert.deepEqual(all.map(message => message.parts.at(-1).text), expected);
   assert.equal(new Set(all.map(message => message.id)).size, expected.length);
+  const clear = headers => mf.dispatchFetch(base + "history", { method: "DELETE", headers });
+  const cookie = { Cookie: "__Host-eave=" + key };
+  assert.equal((await clear({})).status, 401);
+  assert.equal((await clear(cookie)).status, 403);
+  assert.equal((await clear({ ...cookie, Origin: "https://wrong.test" })).status, 403);
+  assert.deepEqual(await call("get-messages"), all);
+  assert.equal((await clear({ ...cookie, Origin: "https://chat.test" })).status, 204);
+  assert.deepEqual(await call("get-messages"), []);
+  assert.equal((await call("send?page=1", "new")).length, 2);
+  assert.equal((await clear(headers)).status, 204);
+  assert.deepEqual(await call("get-messages?page=1"), []);
   console.log("Chat Worker history checks passed");
 } finally {
   await mf.dispose();

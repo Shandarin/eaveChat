@@ -55,7 +55,8 @@ function Room({ dark, toggleTheme, canThink }) {
     onError: restoreDraft,
     headers: { "X-EaveChat-Page": "1" },
     syncMessagesToServer: false,
-    prepareSendMessagesRequest: ({ messages }) => ({ body: { messages: messages.slice(-pageSize) } }),
+    // Never replay a stale tab's history after another device cleared it.
+    prepareSendMessagesRequest: ({ messages }) => ({ body: { messages: messages.slice(-1) } }),
   });
   const [oldest, setOldest] = useState(null);
   const [loadingHistory, setLoadingHistory] = useState(false);
@@ -63,16 +64,26 @@ function Room({ dark, toggleTheme, canThink }) {
   const firstId = messages[0]?.id;
   const [systemPrompt, setSystemPrompt] = useState(() => localStorage.getItem("systemPrompt") || "");
   const [showSettings, setShowSettings] = useState(false);
+  const [clearing, setClearing] = useState(false);
+  const [privacyNotice, setPrivacyNotice] = useState("");
+  const privacyChannel = useRef(null);
+  useEffect(() => {
+    const channel = new BroadcastChannel("eavechat-privacy");
+    privacyChannel.current = channel;
+    channel.onmessage = () => location.reload();
+    return () => channel.close();
+  }, []);
   const [thinking, setThinking] = useState(false);
   const busy = ["submitted", "streaming"].includes(status);
   const runtime = useExternalStoreRuntime({
     messages,
     convertMessage,
     isRunning: busy,
+    isDisabled: clearing,
     onCancel: stop,
     async onNew({ content }) {
       const text = textContent(content).trim();
-      if (busy || !text) return;
+      if (busy || clearing || !text) return;
       pending.current = text;
       try {
         await sendMessage({ text, metadata: { systemPrompt, thinking: canThink && thinking } });
@@ -105,6 +116,34 @@ function Room({ dark, toggleTheme, canThink }) {
       setHistoryError("无法读取聊天记录，请重试。");
     } finally {
       setLoadingHistory(false);
+    }
+  }
+
+  async function clearData(local) {
+    if (!confirm(local
+      ? "清除本浏览器中此实例的系统提示词、草稿和主题，并退出登录？服务器聊天记录将保留。请先保存访问密钥。"
+      : "清空此实例所有设备的全部聊天记录？无法在聊天页恢复。已导出的文件和云服务商日志不会被删除。")) return;
+    setClearing(true);
+    setPrivacyNotice("");
+    try {
+      const response = await fetch(local ? "/logout" : "/agents/chat-agent/personal/history",
+        { method: local ? "POST" : "DELETE" });
+      if (response.status !== 204) throw Error();
+      if (local) {
+        localStorage.removeItem("systemPrompt");
+        localStorage.removeItem("eavechat-theme");
+        privacyChannel.current.postMessage("logout");
+        location.reload();
+        return;
+      }
+      setMessages([]);
+      setOldest(null);
+      setHistoryError("");
+      setPrivacyNotice("已清空全部聊天记录");
+    } catch {
+      setPrivacyNotice(local ? "未能完成本机清除，请重试。" : "无法确认记录已清空，请刷新核对。");
+    } finally {
+      setClearing(false);
     }
   }
 
@@ -154,7 +193,7 @@ function Room({ dark, toggleTheme, canThink }) {
             <a className="link" href="https://eavechat-page.pages.dev/#management" target="_blank" rel="noreferrer">部署管理</a>
             <a className="link" href="https://eavechat-page.pages.dev/cost.html" target="_blank" rel="noreferrer">费用估算</a>
             <button className="link" aria-expanded={showSettings} onClick={() => setShowSettings(!showSettings)}>聊天设置</button>
-            <button className="link" disabled={loadingHistory} onClick={() => readHistory()}>
+            <button className="link" disabled={loadingHistory || clearing} onClick={() => readHistory()}>
               导出对话
             </button>
             <button
@@ -169,23 +208,30 @@ function Room({ dark, toggleTheme, canThink }) {
           </nav>
         </header>
         {showSettings && (
-          <label className="chat-settings">
-            系统提示词
-            <textarea
-              maxLength={4096}
-              value={systemPrompt}
-              onChange={event => {
-                setSystemPrompt(event.target.value);
-                localStorage.setItem("systemPrompt", event.target.value);
-              }}
-              placeholder="留空使用默认提示词"
-            />
-          </label>
+          <section className="chat-settings" aria-label="聊天设置">
+            <label>
+              系统提示词
+              <textarea
+                maxLength={4096}
+                value={systemPrompt}
+                onChange={event => {
+                  setSystemPrompt(event.target.value);
+                  localStorage.setItem("systemPrompt", event.target.value);
+                }}
+                placeholder="留空使用默认提示词"
+              />
+            </label>
+            <div className="privacy-actions">
+              <button className="link" disabled={busy || clearing || loadingHistory} onClick={() => clearData(false)}>清空全部聊天记录</button>
+              <button className="link" disabled={busy || clearing || loadingHistory} onClick={() => clearData(true)}>清除本机数据</button>
+              <span role="status">{privacyNotice}</span>
+            </div>
+          </section>
         )}
         <ThreadPrimitive.Viewport className="thread" aria-label="聊天记录" role="region">
           <div className="messages" role="log" aria-label="消息">
             {messages.length >= pageSize && firstId !== oldest && (
-              <button className="link" disabled={loadingHistory || busy} onClick={() => readHistory(firstId)}>
+              <button className="link" disabled={loadingHistory || busy || clearing} onClick={() => readHistory(firstId)}>
                 加载更早的消息
               </button>
             )}
@@ -285,7 +331,8 @@ function App() {
   useLayoutEffect(() => {
     document.documentElement.dataset.theme = dark ? "dark" : "light";
     try {
-      localStorage.setItem("eavechat-theme", dark ? "dark" : "light");
+      if (dark) localStorage.setItem("eavechat-theme", "dark");
+      else localStorage.removeItem("eavechat-theme");
     } catch {
       // The current tab can still change theme when browser storage is disabled.
     }

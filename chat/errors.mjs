@@ -66,8 +66,7 @@ export function serverReplyError(error) {
   if (status === 429) return replyProblems.busy;
   if (status === 404) return error.runpodAction === "status" ? replyProblems.missingJob : replyProblems.missing;
   if (status === 408 || status === 504 || error?.name === "TimeoutError") return replyProblems.timeout;
-  const detail = runpodFailureText(error?.runpodDetail);
-  if (detail) return detail;
+  if (error?.runpodProblem) return visibleReplyError(error.runpodProblem);
   if (status >= 500) return replyProblems.server;
   if (status >= 400) return replyProblems.request;
   return visibleReplyError(error);

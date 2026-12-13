@@ -624,6 +624,7 @@ test("Workers AI installation and upgrade keep job ownership and bypass Runpod",
     if (url.endsWith("/script-settings")) return tags ? okay({success:true,result:{tags}}) : new Response(null,{status:404});
     if (request.method === "PUT") {
       const meta = JSON.parse(await request.body.get("metadata").text());
+      assert.equal(meta.observability.enabled, false);
       assert.deepEqual(meta.bindings.find(b => b.name === "OWNER_HASH"), tags
         ? { type: "inherit", name: "OWNER_HASH" }
         : { type: "secret_text", name: "OWNER_HASH", text: credentials.ownerHash });

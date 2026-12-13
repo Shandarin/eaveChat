@@ -42,6 +42,7 @@ function bundle(j, keys, vllm, exists) {
   if (vllm) bindings.push({ type: "plain_text", name: "MODEL_NAME", text: j.model ?? RUNPOD_MODEL });
   const meta = {
     main_module: "agent.js",
+    observability: { enabled: false },
     compatibility_date: "2026-06-11",
     compatibility_flags: ["nodejs_compat"],
     tags: [deployTag(j)],

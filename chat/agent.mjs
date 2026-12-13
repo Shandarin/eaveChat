@@ -22,9 +22,12 @@ async function directReply(env, messages, prompt, signal) {
 }
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 export class ChatAgent extends AIChatAgent {
-  async persistMessages(messages, excludeBroadcastIds) {
-    const page = messages.slice(-pageSize);
+  async persistMessages(messages, excludeBroadcastIds, options) {
     const history = this.messages;
+    // Older tabs submit a snapshot. Only their new turn may enter the current history.
+    const page = options?._deleteStaleRows && excludeBroadcastIds?.length && messages.at(-1)?.role === "user"
+      ? [...history.slice(1 - pageSize), messages.at(-1)]
+      : messages.slice(-pageSize);
     // The SDK matches identical replies by content against unmatched IDs.
     // Only reconcile within this page. The SDK reloads the full history on success.
     if (history.length >= pageSize) {
@@ -42,6 +45,13 @@ export class ChatAgent extends AIChatAgent {
 
   async onRequest(request) {
     const url = new URL(request.url);
+    if (request.method === "DELETE" && url.pathname.endsWith("/history")) {
+      // This object only owns one conversation, including its resumable stream buffers.
+      this.resetTurnState();
+      this.broadcast(JSON.stringify({ type: "cf_agent_chat_clear" }));
+      await this.destroy();
+      return new Response(null, { status: 204 });
+    }
     if (request.method === "GET" && url.pathname.endsWith("/history")) {
       const items = historyPage(this.messages, url.searchParams.get("before"));
       return items ? Response.json(items) : new Response(null, { status: 409 });
@@ -183,7 +193,7 @@ export default {
           runpodJob = await jobAPI(env, "GET", "status/" + jobID(id));
           return Response.json({ ready: !!output(runpodJob) });
         }
-        const receipt = await submitJob(env, [{ role: "user", content: "请用一句中文回答：一盒彩笔有 12 支，用掉 3 支后还剩几支？" }]);
+        const receipt = await submitJob(env, [{ role: "user", content: "请用一句中文回答：一盒彩笔有 12 支，用掉 3 支后还剩几支？" }], { verification: true });
         return Response.json({ id: receipt });
       } catch (error) {
         if (env.PROVIDER) return Response.json({source:env.PROVIDER,status:error.providerStatus}, {status:502});
@@ -199,6 +209,11 @@ export default {
     const owner = pathname.replace(/\/$/, "").endsWith("/send") ? bearer : bearer || cookie;
     if (!owner || (await digest(owner)) !== env.OWNER_HASH)
       return new Response("Unauthorized", { status: 401 });
+    if (pathname === "/agents/chat-agent/personal/history" && req.method === "DELETE") {
+      if (!bearer && req.headers.get("Origin") !== origin)
+        return new Response("Forbidden", { status: 403 });
+      return routeAgentRequest(req, env);
+    }
     if (pathname === "/session") return new Response(null, { status: 204, headers: sessionHeaders });
     if (pathname === "/logout" && req.method === "POST")
       return new Response(null, {
