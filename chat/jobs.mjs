@@ -1,8 +1,8 @@
-import { replyProblems, runpodFailureText } from "./errors.mjs";
+import { billingError, replyProblems, runpodFailureText } from "./errors.mjs";
 import { MODEL_GPUS } from "../platform/runpod-catalog.mjs";
 
 const safeID = /^[a-zA-Z0-9_-]{1,180}$/;
-export async function jobAPI(env, method, path, data) {
+export async function jobAPI(env, method, path, data, signal) {
   if (!env.ENDPOINT) throw new Error(replyProblems.noEndpoint);
   if (!env.INFERENCE_KEY) throw new Error(replyProblems.noKey);
   const response = await fetch(
@@ -14,7 +14,7 @@ export async function jobAPI(env, method, path, data) {
         "Content-Type": "application/json",
       },
       body: data ? JSON.stringify(data) : undefined,
-      signal: AbortSignal.timeout(25000),
+      signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(25000)]) : AbortSignal.timeout(25000),
     },
   ).catch((error) => {
     if (error instanceof TypeError)
@@ -25,6 +25,7 @@ export async function jobAPI(env, method, path, data) {
     const detail = await response.json().catch(() => null);
     throw Object.assign(new Error("推理服务请求失败 (" + response.status + ")"), {
       runpodStatus: response.status,
+      billing: billingError(response.status, detail),
       runpodAction: path.split("/")[0],
       runpodProblem: runpodFailureText(detail?.error ?? detail?.message),
     });
@@ -36,37 +37,42 @@ export async function jobAPI(env, method, path, data) {
 }
 
 export function supportsThinking(env) {
-  return !env.PROVIDER && Boolean(MODEL_GPUS[env.MODEL_NAME]?.thinkingBudget);
+  return (!env.PROVIDER || (env.PROVIDER === "modal" && !!env.MODEL_SOURCE)) &&
+    Boolean(MODEL_GPUS[env.MODEL_NAME]?.thinkingBudget);
+}
+
+function checkedPrompt(systemPrompt) {
+  if (typeof systemPrompt !== "string" || systemPrompt.length > 4096) throw new Error("系统提示词最多 4096 字");
+  return systemPrompt.trim();
+}
+
+export function completionInput(env, messages, systemPrompt, thinking) {
+  const direct = !!env.PROVIDER;
+  const fallback = direct ? "You are EaveChat, a helpful assistant." : "You are EaveChat, a helpful personal assistant. Answer in the user's language.";
+  const thinkingBudget = supportsThinking(env) ? MODEL_GPUS[env.MODEL_NAME].thinkingBudget : 0;
+  const enableThinking = thinkingBudget > 0 && thinking === true;
+  const extra = thinkingBudget ? {
+    chat_template_kwargs: { enable_thinking: enableThinking },
+    ...(enableThinking && { reasoning_budget_tokens: thinkingBudget }),
+  } : undefined;
+  return {
+    model: env.MODAL_ALIAS || env.MODEL_NAME,
+    messages: [
+      {role:"system", content:checkedPrompt(systemPrompt) || fallback},
+      ...messages,
+    ],
+    max_tokens: 512 + (enableThinking ? thinkingBudget : 0),
+    ...(direct ? extra : {temperature:0, stream:false, ...(extra && {extra_body:extra})}),
+  };
 }
 
 export async function submitJob(env, messages, { systemPrompt = "", thinking = false, verification = false } = {}) {
-  if (typeof systemPrompt !== "string" || systemPrompt.length > 4096) throw new Error("系统提示词最多 4096 字");
-  const thinkingBudget = supportsThinking(env) ? MODEL_GPUS[env.MODEL_NAME].thinkingBudget : 0;
-  const enableThinking = thinkingBudget > 0 && thinking === true;
   const input = env.MODEL_NAME
     ? {
         openai_route: "/v1/chat/completions",
-        openai_input: {
-          model: env.MODEL_NAME,
-          messages: [
-            {
-              role: "system",
-              content: systemPrompt.trim() || "You are EaveChat, a helpful personal assistant. Answer in the user's language.",
-            },
-            ...messages,
-          ],
-          max_tokens: 512 + (enableThinking ? thinkingBudget : 0),
-          ...(thinkingBudget ? {
-            extra_body: {
-              chat_template_kwargs: { enable_thinking: enableThinking },
-              ...(enableThinking && { reasoning_budget_tokens: thinkingBudget }),
-            },
-          } : {}),
-          temperature: 0,
-          stream: false,
-        },
+        openai_input: completionInput(env, messages, systemPrompt, thinking),
       }
-    : { messages, ...(systemPrompt.trim() && { systemPrompt }) };
+    : { messages, ...(checkedPrompt(systemPrompt) && { systemPrompt }) };
   // Chat polls for 12 minutes. Deployment probes must survive longer workflow retries.
   const job = await jobAPI(env, "POST", "run", verification ? { input } : {
     input, policy: { ttl: 15 * 60_000 },

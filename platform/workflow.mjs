@@ -1,9 +1,13 @@
-import { MODEL_GPUS, RUNPOD_MODEL } from "./runpod-catalog.mjs";
+import { GPU_OPTIONS, MODEL_GPUS, RUNPOD_MODEL } from "./runpod-catalog.mjs";
 import { Buffer } from "node:buffer";
 import { WorkflowEntrypoint } from "cloudflare:workers";
-import { api, endpointSpec, managedEndpoint, seal, VLLM_IMAGE, rp } from "./core.mjs";
-import { run, stepJob } from "./job-store.mjs";
+import { api, endpointSpec, hash, managedEndpoint, seal, VLLM_IMAGE, rp } from "./core.mjs";
+import { failJob, find, run, stepJob } from "./job-store.mjs";
+import { modalState, prepareModal, removeModal } from "./modal-deploy.mjs";
+import { MODAL_OPTIONS } from "./modal.mjs";
 import { verifyDeployment } from "./verification.mjs";
+import { resolveModel } from "./huggingface.mjs";
+import { saveCheck } from "./model-health.mjs";
 import { modules } from "../build/tenant-modules.mjs";
 
 const cf = (j) =>
@@ -23,7 +27,24 @@ async function scriptSettings(j, key) {
   }
 }
 
-function bundle(j, keys, vllm, exists) {
+async function ownedScriptSettings(job, key) {
+  const settings = await scriptSettings(job, key);
+  if (!settings && job.uploaded)
+    throw new Error("未找到原聊天 Worker，已停止升级，请在 Cloudflare 控制台核对");
+  if (settings && !settings.tags?.includes(deployTag(job)))
+    throw new Error("无法确认同名 Cloudflare Worker 的归属，请在 Cloudflare 控制台核对");
+  return settings;
+}
+
+function inspectRunpodEndpoint(job, key) {
+  return api(rp + "/" + job.endpoint, key).catch(error => {
+    if (/ HTTP (401|403)$/.test(error.message))
+      throw new Error("Runpod 部署 Key 无法读取 Serverless Endpoints。请检查端点读取权限及资源范围。");
+    throw error;
+  });
+}
+
+async function bundle(j, keys, vllm, exists, modal) {
   const bindings = [
     {
       type: "durable_object_namespace",
@@ -34,12 +55,22 @@ function bundle(j, keys, vllm, exists) {
     exists ? { type: "inherit", name: "OWNER_HASH" }
       : { type: "secret_text", name: "OWNER_HASH", text: j.owner_hash },
     ...Object.entries({
-      INFERENCE_KEY: keys.inference ?? keys.rp,
+      INFERENCE_KEY: modal ? modal.proxy : keys.inference ?? keys.rp,
       VERIFY_KEY: keys.verify,
+      USAGE_KEY: await hash("usage/" + j.access_hash),
     }).map(([name, text]) => ({ type: "secret_text", name, text })),
   ];
   if (j.provider && j.provider !== "runpod") bindings.push({type:"plain_text", name:"PROVIDER", text:j.provider});
   if (vllm) bindings.push({ type: "plain_text", name: "MODEL_NAME", text: j.model ?? RUNPOD_MODEL });
+  if (modal) bindings.push({ type: "plain_text", name: "MODAL_ALIAS", text: modal.alias });
+  if (modal?.billingUrl) bindings.push({type:"plain_text", name:"BILLING_URL", text:modal.billingUrl});
+  if (j.model_source) bindings.push({ type: "plain_text", name: "MODEL_SOURCE", text: j.model_source });
+  if (j.runpod_settings) {
+    const settings = JSON.parse(j.runpod_settings);
+    const rate = (modal ? MODAL_OPTIONS.gpus : GPU_OPTIONS)[settings.gpuIds]?.hourly;
+    const count = settings.gpuCount ?? (modal ? MODAL_OPTIONS.models : MODEL_GPUS)[j.model ?? RUNPOD_MODEL]?.gpuCount;
+    if (rate && count) bindings.push({ type: "plain_text", name: "GPU_HOURLY", text: String(rate * count) });
+  }
   const meta = {
     main_module: "agent.js",
     observability: { enabled: false },
@@ -67,8 +98,10 @@ function bundle(j, keys, vllm, exists) {
 
 export class Install extends WorkflowEntrypoint {
   async run(event, step) {
-    const { id, stage } = event.payload,
+    const { id, stage, attempt } = event.payload,
       env = this.env;
+    // Workflows queued before attempt numbers were included still carry the instance ID.
+    const revision = attempt ?? Number(event.instanceId.split("-").at(-1));
     const once = {
       retries: { limit: 0, delay: "1 second" },
       timeout: "2 minutes",
@@ -84,20 +117,37 @@ export class Install extends WorkflowEntrypoint {
         };
         await step.do("delete confirmed Runpod endpoint", async () => {
           const [j, k] = await stepJob(env, id);
-          if (j.endpoint && managedEndpoint(j)) await remove(rp + "/" + j.endpoint, k.rp);
+          if (j.modal_state) return removeModal(env, j, k);
+          if (j.endpoint && managedEndpoint(j)) {
+            const url = rp + "/" + j.endpoint;
+            if (j.runpod_keys) {
+              const item = await api(url, k.rp).catch(error => {
+                if (!missing(error)) throw error;
+              });
+              if (!item) return;
+              if (item.id !== j.endpoint || item.name !== j.name) throw Error("端点归属校验失败");
+            }
+            await remove(url, k.rp);
+          }
         });
         await step.do("remove incomplete chat site", async () => {
           const [j, k] = await stepJob(env, id);
           if (!j.url) return;
-          const settings = await scriptSettings(j, k.cf);
-          if (!settings) return;
-          if (!settings.tags?.includes(deployTag(j))) {
-            throw new Error("无法确认同名 Cloudflare Worker 的归属，请在 Cloudflare 控制台核对");
+          try {
+            const settings = await scriptSettings(j, k.cf);
+            if (!settings) return;
+            if (!settings.tags?.includes(deployTag(j))) {
+              throw new Error("无法确认同名 Cloudflare Worker 的归属，请在 Cloudflare 控制台核对");
+            }
+            await remove(script(j), k.cf);
+          } catch (error) {
+            if (/ HTTP (400|401|403)$/.test(error.message))
+              throw new Error("Cloudflare 拒绝清理聊天 Worker。请填写有权限的部署令牌后继续清理。");
+            throw error;
           }
-          await remove(script(j), k.cf);
         });
         await step.do("mark deployment removed", () =>
-          run(env, "UPDATE jobs SET phase='removed',envelope=NULL,message='' WHERE id=?", id),
+          run(env, "UPDATE jobs SET phase='removed',envelope=NULL,modal_state=NULL,runpod_keys=NULL,message='' WHERE id=? AND attempt=? AND phase='cleaning'", id, revision),
         );
         return;
       }
@@ -105,7 +155,8 @@ export class Install extends WorkflowEntrypoint {
         await step.do("validate accounts", async () => {
           const [j, k] = await stepJob(env, id);
           const result = await api(cf(j) + "/subdomain", k.cf).catch(error => {
-            if (error.message.endsWith(" HTTP 403")) throw new Error("Cloudflare 拒绝读取 workers.dev 子域。请确认令牌包含目标账户的 Workers Scripts: Edit 权限，并检查账户 ID 与令牌资源范围。");
+            if (/ HTTP (400|401|403)$/.test(error.message))
+              throw new Error("Cloudflare 拒绝读取 workers.dev 子域。请确认令牌包含目标账户的 Workers Scripts: Edit 权限，并检查账户 ID 与令牌资源范围。");
             throw error;
           });
           if (!result?.subdomain || !/^[a-z0-9-]+$/.test(result.subdomain))
@@ -126,17 +177,26 @@ export class Install extends WorkflowEntrypoint {
             id,
           );
         });
-        await step.do("create dedicated endpoint", once, async () => {
+        const createModal = await step.do("create dedicated endpoint", once, async () => {
           const [j, k] = await stepJob(env, id);
+          if (j.modal_state && (!MODEL_GPUS[j.model] || j.model_source)) return true;
           if (j.endpoint) return;
           const unavailable = MODEL_GPUS[j.model]?.unavailable;
           if (unavailable) throw new Error(unavailable);
+          const model = j.model ?? RUNPOD_MODEL;
+          const source = await resolveModel(model);
+          const snapshot = JSON.stringify(source);
+          await saveCheck(env, snapshot, {status:"ok", checked:Date.now()});
+          if (j.modal_state) {
+            await run(env, "UPDATE jobs SET model_source=? WHERE id=?",snapshot,id);
+            return true;
+          }
           const input = endpointSpec(j.name, j.runpod_settings ? JSON.parse(j.runpod_settings) : undefined,
-            j.model ?? RUNPOD_MODEL);
+            model, source);
           // After an uncertain POST, never create another billable endpoint automatically.
           const claim = await run(
             env,
-            "UPDATE jobs SET started_create=1 WHERE id=? AND started_create=0",
+            "UPDATE jobs SET started_create=1,model_source=NULL WHERE id=? AND started_create=0",
             id,
           );
           if (!claim.meta.changes)
@@ -151,29 +211,43 @@ export class Install extends WorkflowEntrypoint {
           const e = result?.data?.saveEndpoint;
           if (typeof e?.id !== "string" || !/^[a-zA-Z0-9_-]{3,100}$/.test(e.id))
             throw new Error("Runpod 未确认端点创建，请核对部署 Key 权限和端点状态");
-          await run(env, "UPDATE jobs SET endpoint=? WHERE id=?", e.id, id);
+          await run(env, "UPDATE jobs SET endpoint=?,model_source=? WHERE id=?", e.id, snapshot, id);
         });
+        if (createModal) await prepareModal(env, id, step, once);
         const phase = await step.do("select publish phase", async () => {
-          await run(env, "UPDATE jobs SET phase='publishing',message='' WHERE id=?", id);
+          await run(env, "UPDATE jobs SET phase='publishing',message='' WHERE id=? AND attempt=? AND phase='creating'", id, revision);
           return "publishing";
         });
         // Older workflow instances can replay the previous step result.
         if (phase === "key") return;
       }
-      const [, savedKeys] = await stepJob(env, id);
-      if (savedKeys.scale) await step.do("update owned endpoint", once, async () => {
+      const [current, savedKeys] = await stepJob(env, id);
+      if (current.attempt !== revision || current.phase !== "publishing") return;
+      const prepareManagedModal = stage === "publish" && current.modal_state && !savedKeys.modalReady;
+      if (current.uploaded && (prepareManagedModal || savedKeys.scale)) {
+        await step.do("check original Worker before updating compute", async () => {
+          const [j, k] = await stepJob(env, id);
+          await ownedScriptSettings(j, k.cf);
+        });
+      }
+      if (prepareManagedModal)
+        await prepareModal(env, id, step, once);
+      if (savedKeys.scale && !current.modal_state) await step.do("update owned endpoint", once, async () => {
         const [j,k] = await stepJob(env,id);
-        const item = await api(rp+"/"+j.endpoint,k.rp);
+        const item = await inspectRunpodEndpoint(j,k.rp);
         if (!managedEndpoint(j) || item.id !== j.endpoint || item.name !== j.name) throw new Error("端点归属校验失败");
+        const {gpuCount, ...scale} = k.scale;
+        const template = gpuCount && gpuCount !== (JSON.parse(j.runpod_settings || "{}").gpuCount ?? MODEL_GPUS[j.model ?? RUNPOD_MODEL].gpuCount)
+          ? endpointSpec(j.name,k.scale,j.model ?? RUNPOD_MODEL,JSON.parse(j.model_source || "null") ?? undefined).template : undefined;
         const result = await api("https://api.runpod.io/graphql",k.rp,"POST",{
           query:"mutation UpdateEndpoint($input: EndpointInput!) { saveEndpoint(input:$input) { id } }",
-          variables:{input:{id:j.endpoint,name:j.name,...k.scale}}
+          variables:{input:{id:j.endpoint,name:j.name,...scale,gpuCount,template}}
         });
         if(result?.data?.saveEndpoint?.id !== j.endpoint) throw new Error("Runpod 未确认端点更新");
         const settings = JSON.stringify(k.scale);
         delete k.scale;
-        await run(env, "UPDATE jobs SET runpod_settings=?,envelope=? WHERE id=?",
-          settings, await seal(env.VAULT_KEY, id, k), id);
+        await run(env, "UPDATE jobs SET runpod_settings=?,pending_compute=NULL,envelope=? WHERE id=? AND attempt=?",
+          settings, await seal(env.VAULT_KEY, id, k), id, revision);
       });
       const previousProbe = await step.do("load pending verification", async () => {
         const [, keys] = await stepJob(env, id);
@@ -183,7 +257,7 @@ export class Install extends WorkflowEntrypoint {
         const vllm = await step.do("identify Runpod worker", async () => {
           const [j, k] = await stepJob(env, id);
           if (j.provider && j.provider !== "runpod") return true;
-          const endpoint = await api(rp + "/" + j.endpoint, k.rp);
+          const endpoint = await inspectRunpodEndpoint(j,k.rp);
           if (j.model) {
             if (endpoint?.id !== j.endpoint)
               throw new Error("Runpod 未确认所选端点，请检查部署 Key 和端点 ID");
@@ -196,18 +270,14 @@ export class Install extends WorkflowEntrypoint {
         });
         await step.do("publish private worker", once, async () => {
           const [j, k] = await stepJob(env, id);
-          const settings = await scriptSettings(j, k.cf);
-          // An upgrade must never recreate a missing Worker with the original owner key.
-          if (!settings && j.uploaded)
-            throw new Error("未找到原聊天 Worker，已停止升级，请在 Cloudflare 控制台核对");
-          if (settings && !settings.tags?.includes(deployTag(j)))
-            throw new Error("无法确认同名 Cloudflare Worker 的归属，请在 Cloudflare 控制台核对");
-          await api(
-            script(j),
-            k.cf,
-            "PUT",
-            bundle(j, k, vllm, !!settings),
-          );
+          // Recheck immediately before upload, in case the Worker changed during the compute update.
+          const settings = await ownedScriptSettings(j, k.cf);
+          const upload = await bundle(j, k, vllm, !!settings, j.modal_state && await modalState(env, j));
+          await api(script(j), k.cf, "PUT", upload).catch(error => {
+            if (/ HTTP (400|401|403)$/.test(error.message))
+              throw new Error("Cloudflare 未能发布聊天网站。请检查部署令牌的权限后继续。");
+            throw error;
+          });
         });
         await step.do("enable user address", async () => {
           const [j, k] = await stepJob(env, id);
@@ -226,19 +296,24 @@ export class Install extends WorkflowEntrypoint {
           if (!missing(error)) throw error;
         }
       });
-      await step.do("mark deployment ready", () =>
-        run(env, "UPDATE jobs SET phase='ready',envelope=NULL,message='' WHERE id=?", id),
-      );
+      await step.do("mark deployment ready", async () => {
+        const saved = current.runpod_keys ? await seal(env.VAULT_KEY, "runpod/" + id,
+          {rp:savedKeys.rp, inference:savedKeys.inference}) : null;
+        let modal = null;
+        if (current.modal_state && savedKeys.rp) {
+          // Provisioning may have changed the proxy and endpoint since the start of the upgrade.
+          const state = await modalState(env, await find(env, id));
+          modal = await seal(env.VAULT_KEY, "modal/" + id, {...state, token:savedKeys.rp});
+        }
+        return run(env, `UPDATE jobs SET phase='ready',envelope=NULL,runpod_keys=?,
+          modal_state=COALESCE(?,modal_state),message='' WHERE id=? AND attempt=? AND phase='publishing'`,
+          saved,modal,id,revision);
+      });
     } catch (error) {
       const msg = String(error.message || "部署失败").slice(0, 240);
       // The Workflow can replay after its Durable Object storage resets.
       if (msg.startsWith("Internal error in Durable Object storage caused object to be reset")) throw error;
-      await run(
-        env,
-        "UPDATE jobs SET phase='error',message=? WHERE id=? AND phase IN ('creating','publishing','cleaning')",
-        msg,
-        id,
-      );
+      await failJob(env,id,revision,msg);
       throw error;
     }
   }

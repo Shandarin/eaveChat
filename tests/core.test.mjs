@@ -8,14 +8,39 @@ import {
   seal,
   unseal,
   endpointSpec,
+  computeSettings,
   RUNPOD_MODEL,
   VLLM_IMAGE,
   publicJob,
   api,
 } from "../platform/core.mjs";
-import { context, output, jobID, submitJob, supportsThinking } from "../chat/jobs.mjs";
+import { completionInput, context, output, jobID, submitJob, supportsThinking } from "../chat/jobs.mjs";
+import { MODAL_OPTIONS, modalFetch } from "../platform/modal.mjs";
 import { replyProblems, serverReplyError, visibleReplyError } from "../chat/errors.mjs";
 const secret = btoa("a".repeat(32));
+test("shared compute validation honors provider limits and passes GPU count to the runtime", () => {
+  for (const model of Object.keys(MODAL_OPTIONS.models))
+    assert.ok(computeSettings({},model,MODAL_OPTIONS),model);
+  for (const input of [{gpuCount:3},{gpuIds:"ADA_24"},{idleTimeout:1},{workersMin:2,workersMax:1}])
+    assert.equal(computeSettings(input,RUNPOD_MODEL,MODAL_OPTIONS),null);
+  const spec = endpointSpec("demo",computeSettings({gpuCount:2}));
+  assert.equal(spec.gpuCount,2);
+  assert.ok(spec.template.env.some(e => e.key === "TENSOR_PARALLEL_SIZE" && e.value === "2"));
+});
+test("long Modal calls fetch the result without replaying the POST or forwarding credentials offsite", async t => {
+  const url = "https://demo.modal.run/";
+  const headers = {Authorization:"Bearer example"};
+  const mock = t.mock.method(globalThis,"fetch",async (target,init) => {
+    assert.equal(init.redirect,"manual");
+    assert.deepEqual(init.headers,headers);
+    if (target === url) return Response.redirect(url+"?result=123",303);
+    assert.equal(target,url+"?result=123");
+    assert.equal(init.body,undefined);
+    return Response.redirect("https://other.modal.run/",303);
+  });
+  assert.equal((await modalFetch(url,{headers,method:"POST",body:"private"})).status,303);
+  assert.equal(mock.mock.callCount(),2);
+});
 test("chat errors explain the known cause and hide unexpected provider details", () => {
   for (const [status, message] of [
     [403, replyProblems.access],
@@ -74,7 +99,9 @@ test("independent management capabilities", async () => {
 test("Runpod spec attaches the Hugging Face cache to the official vLLM worker", () => {
   const spec = endpointSpec("test");
   assert.equal(spec.template.imageName, VLLM_IMAGE);
-  assert.deepEqual(spec.modelReferences, ["https://huggingface.co/" + RUNPOD_MODEL + ":main"]);
+  const revision = spec.template.env.find(entry => entry.key === "MODEL_REVISION").value;
+  assert.match(revision, /^[a-f0-9]{40}$/);
+  assert.deepEqual(spec.modelReferences, ["https://huggingface.co/" + RUNPOD_MODEL + ":" + revision]);
   assert.ok(spec.template.env.some(({ key, value }) => key === "MODEL_NAME" && value === RUNPOD_MODEL));
   assert.ok(spec.template.env.some(({ key, value }) => key === "HF_HUB_OFFLINE" && value === "1"));
   assert.equal(spec.flashBootType, "FLASHBOOT");
@@ -140,6 +167,9 @@ test("Runpod chat only sends thinking settings for supported models", async () =
     assert.equal(supportsThinking(env), false);
     assert.equal(supportsThinking(ggufEnv), true);
     assert.equal(supportsThinking({ ...ggufEnv, PROVIDER: "modal" }), false);
+    const direct = completionInput({...ggufEnv,PROVIDER:"modal",MODEL_SOURCE:"{}"}, [], "",true);
+    assert.equal(direct.chat_template_kwargs.enable_thinking,true);
+    assert.equal(direct.max_tokens,512+direct.reasoning_budget_tokens);
     await submitJob(ggufEnv, messages);
     await submitJob(ggufEnv, messages, { thinking: true });
     assert.equal(requests[0].model, RUNPOD_MODEL);

@@ -99,7 +99,14 @@ button:disabled {
   height: 100vh;
   height: 100dvh;
 }
-.chat header { padding-inline: var(--gutter); }
+.chat header { padding-inline: var(--gutter); flex-wrap: wrap; }
+.chat header nav { flex-wrap: wrap; }
+.usage { overflow-wrap: anywhere; font-weight: 400; }
+.usage a { color:inherit; }
+.usage dl { margin: 6px 0; font-variant-numeric: tabular-nums; }
+.usage dl div { display:flex; justify-content:space-between; border-bottom:1px solid var(--line); padding:4px; }
+.usage dd { margin-left: 10px; }
+.usage small { color:var(--muted); }
 .chat-settings {
   overflow-y: auto;
   max-height: 40dvh;

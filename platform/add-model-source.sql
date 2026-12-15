@@ -1,0 +1,4 @@
+ALTER TABLE jobs ADD COLUMN model_source TEXT;
+CREATE TABLE IF NOT EXISTS model_checks (
+ source TEXT PRIMARY KEY, status TEXT NOT NULL, checked INTEGER NOT NULL
+);

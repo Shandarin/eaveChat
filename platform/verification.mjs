@@ -1,5 +1,5 @@
-import { terminalRunpodStatuses, visibleReplyError } from "../chat/errors.mjs";
-import { seal } from "./core.mjs";
+import { replyProblems, terminalRunpodStatuses, visibleReplyError } from "../chat/errors.mjs";
+import { missingProbe, seal } from "./core.mjs";
 import { run, stepJob } from "./job-store.mjs";
 
 export async function verifyDeployment(env, id, step, once, previousProbe) {
@@ -7,6 +7,8 @@ export async function verifyDeployment(env, id, step, once, previousProbe) {
     const [j, k] = await stepJob(env, id);
     const action = !data ? "等待聊天网站就绪" : data.id ? "查询验证任务" : "提交验证任务";
     const uncertain = data && !data.id ? "。提交结果未知，继续部署可能产生 GPU 费用" : "";
+    // A Modal endpoint scaled to zero can load its weights during this first request.
+    const timeout = j.provider === "modal" && !data?.id ? 900_000 : 35_000;
     const res = await fetch(j.url + "/verify", {
       method: data ? "POST" : "HEAD",
       headers: {
@@ -14,7 +16,7 @@ export async function verifyDeployment(env, id, step, once, previousProbe) {
         "Content-Type": "application/json",
       },
       body: JSON.stringify(data),
-      signal: AbortSignal.timeout(data ? 35000 : 5000),
+      signal: AbortSignal.timeout(data ? timeout : 5000),
     }).catch((error) => {
       const cause = error.name === "TimeoutError" ? "等待响应超时" : "连接失败";
       throw new Error(action + "：聊天网站 /verify " + cause + uncertain);
@@ -26,12 +28,15 @@ export async function verifyDeployment(env, id, step, once, previousProbe) {
     }
     const reply = await res.json().catch(() => null);
     if (!res.ok) {
+      if ([replyProblems.payment, replyProblems.quota].includes(reply?.billing))
+        throw new Error(reply.billing);
       if (res.status === 502 && ["workers-ai","modal"].includes(reply?.source)) {
         const permission = reply.source === "modal" ? "Modal 端点 Bearer 推理权限" : "目标账户 Workers AI 推理权限";
         throw new Error(action + (reply.status === 403 || reply.status === 401 ? "：请检查" + permission : "：" + reply.source + " 推理验证失败"));
       }
       if (res.status === 502 && reply?.source === "runpod") {
         const status = reply.runpodStatus;
+        if (data.id && status === 404) return { missing: true };
         if (status === 401 || status === 403)
           throw new Error(action + "：Runpod 拒绝访问 (HTTP " + status + ")，请检查用于推理的 Key 是否有效并有权调用此端点");
         const reason = Number.isInteger(status) ? "HTTP " + status
@@ -54,7 +59,7 @@ export async function verifyDeployment(env, id, step, once, previousProbe) {
   }
   const probeID = previousProbe || await step.do(
     "send harmless chat probe",
-    once,
+    {...once,timeout:"16 minutes"},
     async () => (await probe({})).id,
   );
   // Save the receipt before the first status request, which can fail independently.
@@ -70,13 +75,15 @@ export async function verifyDeployment(env, id, step, once, previousProbe) {
     result = await step.do(
       "check chat reply " + i,
       async () => {
-        const { ready, terminal, detail } = await probe({ id: probeID });
+        const { ready, terminal, detail, missing } = await probe({ id: probeID });
+        if (missing) return { missing: true };
         return terminalRunpodStatuses.has(terminal)
           ? { ready: false, terminal, detail: visibleReplyError(detail) }
           : { ready };
       },
     );
     if (result === true || result.ready) break;
+    if (result.missing) throw new Error(missingProbe);
     if (terminalRunpodStatuses.has(result.terminal)) {
       await step.do("clear finished inference receipt", async () => {
         const [, keys] = await stepJob(env, id);

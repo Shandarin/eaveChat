@@ -1,15 +1,12 @@
 import { z } from "zod";
-import { terminalRunpodStatuses, visibleReplyError } from "../chat/errors.mjs";
+import { pins } from "./huggingface.mjs";
+import { billingError, terminalRunpodStatuses, visibleReplyError } from "../chat/errors.mjs";
 import { MODEL_GPUS, RUNPOD_MODEL, RUNPOD_OPTIONS } from "./runpod-catalog.mjs";
 export { RUNPOD_MODEL, RUNPOD_OPTIONS } from "./runpod-catalog.mjs";
+export { hash, randomKey } from "./keys.mjs";
 
 export const rp = "https://api.runpod.io/v2/serverless";
 const enc = new TextEncoder();
-const hex = (a) =>
-  Array.from(a, (x) => x.toString(16).padStart(2, "0")).join("");
-export const randomKey = () => hex(crypto.getRandomValues(new Uint8Array(32)));
-export const hash = async (value) =>
-  hex(new Uint8Array(await crypto.subtle.digest("SHA-256", enc.encode(value))));
 export const keySchema = z.string().regex(/^[a-f0-9]{64}$/);
 export const validKey = (s) => keySchema.safeParse(s).success;
 const b64 = (bytes) => btoa(String.fromCharCode(...new Uint8Array(bytes)));
@@ -41,18 +38,22 @@ export async function unseal(secret, id, blob) {
     ),
   );
 }
-const runpodSchema = z.object({
-  gpuIds: z.enum(RUNPOD_OPTIONS.managedGPUs),
+const computeSchema = z.object({
+  gpuIds: z.string(),
+  gpuCount: z.union([z.literal(1),z.literal(2),z.literal(4),z.literal(8)]).optional(),
   workersMin: z.int().nonnegative().default(RUNPOD_OPTIONS.defaults.workersMin),
   workersMax: z.int().positive().default(RUNPOD_OPTIONS.defaults.workersMax),
   idleTimeout: z.int().min(1).max(3600).default(RUNPOD_OPTIONS.defaults.idleTimeout),
 }).refine(settings => settings.workersMin <= settings.workersMax);
 
-export function runpodSettings(input = {}, model = RUNPOD_MODEL) {
+export function computeSettings(input = {}, model = RUNPOD_MODEL, catalog = RUNPOD_OPTIONS, previous = null) {
   if (!input || typeof input !== "object" || Array.isArray(input)) return null;
-  const result = runpodSchema.safeParse({ gpuIds: MODEL_GPUS[model]?.gpuIds, ...input });
-  return result.success ? result.data : null;
+  const result = computeSchema.safeParse({ gpuIds: catalog.models[model]?.gpuIds, ...previous, ...input });
+  if (!result.success || !catalog.managedGPUs.includes(result.data.gpuIds) ||
+      result.data.idleTimeout < (catalog.minIdle ?? 1)) return null;
+  return result.data;
 }
+export const runpodSettings = computeSettings;
 export const VLLM_IMAGE =
   "registry.runpod.net/runpod-workers-worker-vllm-main-dockerfile_661828648_hub:61e9ee75d";
 const runtimes = {
@@ -73,8 +74,10 @@ const runtimes = {
 export const knownRunpodImage = image => Object.values(runtimes).some(runtime => runtime.imageName === image);
 export const managedEndpoint = job => !job.model || (job.provider === "runpod" && !!job.runpod_settings);
 
-export function endpointSpec(name, settings = runpodSettings(), model = RUNPOD_MODEL) {
-  const { file, gpuCount, runtime = file ? "llama-cpp" : "vllm" } = MODEL_GPUS[model];
+export function endpointSpec(name, settings = runpodSettings(), model = RUNPOD_MODEL, source = pins[model]) {
+  const { repo = model, revision, file = MODEL_GPUS[model].file } = source;
+  const { runtime = file ? "llama-cpp" : "vllm" } = MODEL_GPUS[model];
+  const gpuCount = settings.gpuCount ?? MODEL_GPUS[model].gpuCount;
   const { imageName, hubReleaseId, minCudaVersion } = runtimes[runtime];
   return {
     name,
@@ -85,13 +88,13 @@ export function endpointSpec(name, settings = runpodSettings(), model = RUNPOD_M
       containerDiskInGb: file ? (gpuCount > 1 ? 400 : 100) : 50,
       dockerArgs: "",
       env: file ? [
-        { key: "LLAMA_ARG_HF_REPO", value: model },
-        { key: "LLAMA_ARG_HF_FILE", value: file },
+        { key: "LLAMA_ARG_MODEL_URL", value: `https://huggingface.co/${repo}/resolve/${revision}/${file}` },
         { key: "LLAMA_ARG_ALIAS", value: model },
         { key: "LLAMA_ARG_CTX_SIZE", value: "8192" },
         { key: "LLAMA_ARG_N_PARALLEL", value: "1" },
       ] : [
-        { key: "MODEL_NAME", value: model },
+        { key: "MODEL_NAME", value: repo },
+        { key: "MODEL_REVISION", value: revision },
         { key: "OPENAI_SERVED_MODEL_NAME_OVERRIDE", value: model },
         ...(gpuCount > 1 ? [{key:"TENSOR_PARALLEL_SIZE",value:String(gpuCount)}] : []),
         { key: "MAX_MODEL_LEN", value: "24576" },
@@ -99,7 +102,7 @@ export function endpointSpec(name, settings = runpodSettings(), model = RUNPOD_M
         { key: "HF_HUB_OFFLINE", value: "1" },
       ],
     },
-    ...(file ? {} : {modelReferences: ["https://huggingface.co/" + model + ":main"]}),
+    ...(file ? {} : {modelReferences: ["https://huggingface.co/" + repo + ":" + revision]}),
     ...settings,
     gpuCount,
     minCudaVersion,
@@ -120,18 +123,28 @@ export async function api(url, token, method = "GET", body) {
     body: form ? body : body ? JSON.stringify(body) : undefined,
     signal: AbortSignal.timeout(45000),
   });
-  if (!res.ok) throw new Error(new URL(url).hostname + " HTTP " + res.status);
+  if (!res.ok) {
+    const billing = billingError(res.status, await res.json().catch(() => null));
+    throw new Error(billing || new URL(url).hostname + " HTTP " + res.status);
+  }
   const payload = await res.text();
   const json = payload ? JSON.parse(payload) : null;
+  if (json?.errors?.length && billingError(null, json)) throw new Error(billingError(null, json));
   if (json?.success === false) throw new Error("Cloudflare API 拒绝操作");
   return json?.success === true ? json.result : json;
 }
+export const missingProbe = "Runpod 找不到原验证任务。重新验证会提交新任务，可能产生推理费用。";
 // Existing D1 rows and native clients keep their readable message.
-function verificationError(message) {
+export function verificationError(message) {
+  if (message === missingProbe || message === "查询验证任务：Runpod HTTP 404")
+    return { code: "missing_probe" };
   const match = message?.match(/^Runpod 验证任务 (\w+)。(.*)$/);
   if (match && terminalRunpodStatuses.has(match[1]))
     return { code: "runpod_verification", status: match[1], detail: visibleReplyError(match[2]) };
 }
+
+export const canForgetCredentials = j => j.provider === "runpod" && !!j.started_create &&
+  !j.endpoint && !j.uploaded && !j.modal_state && ["key","error"].includes(j.phase);
 
 export const publicJob = (j) => ({
   id: j.id,
@@ -140,8 +153,13 @@ export const publicJob = (j) => ({
   model: j.model ?? RUNPOD_MODEL,
   runpodSettings: !managedEndpoint(j) ? null : j.runpod_settings ? JSON.parse(j.runpod_settings) : runpodSettings(),
   provider: j.provider || "runpod",
-  externalEndpoint: !managedEndpoint(j),
+  externalEndpoint: !managedEndpoint(j) && !j.modal_state,
+  managedModal: !!j.modal_state,
+  savedCredentials: !!(j.modal_state || j.runpod_keys),
+  computeSettings: j.runpod_settings ? JSON.parse(j.runpod_settings) : null,
+  pendingCompute: j.pending_compute ? JSON.parse(j.pending_compute) : null,
   needsEndpoint: !!j.started_create && !j.endpoint && ["key", "error"].includes(j.phase),
+  canForgetCredentials: canForgetCredentials(j),
   name: j.name,
   url: j.url,
   message: j.message,

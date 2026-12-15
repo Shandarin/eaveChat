@@ -11,6 +11,7 @@ jobs:
         with:
           node-version: 24
       - run: npm ci
+      - run: python3 -m pip install modal==1.7.0
       - run: npm test
       - run: npm run build
       - run: npm run test:worker

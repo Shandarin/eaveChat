@@ -9,6 +9,7 @@ import { useAgent } from "agents/react";
 import { useAgentChat } from "@cloudflare/ai-chat/react";
 import { replyProblems, visibleReplyError } from "../chat/errors.mjs";
 import { pageSize } from "../chat/history.mjs";
+import { healthLabel, usageLines } from "../chat/usage-lines.mjs";
 import "./style.css";
 function Brand() {
   return (
@@ -47,6 +48,46 @@ function ChatMessage({ message }) {
   );
 }
 
+function Usage({ busy }) {
+  const [health, setHealth] = useState(null);
+  async function check() {
+    setHealth({status:"checking"});
+    try {
+      const response = await fetch("/model-health", {cache:"no-store", signal:AbortSignal.timeout(27000)});
+      if (!response.ok) throw Error();
+      setHealth(await response.json());
+    } catch {
+      setHealth({status:"unknown"});
+    }
+  }
+  const [info, setInfo] = useState(null);
+  const [refresh, setRefresh] = useState(0);
+  useEffect(() => {
+    if (busy) return;
+    const controller = new AbortController();
+    setInfo(null);
+    fetch("/usage", { cache:"no-store", signal:controller.signal })
+      .then(r => r.ok ? r.json() : Promise.reject())
+      .then(data => { if (!controller.signal.aborted) setInfo(data); })
+      .catch(() => { if (!controller.signal.aborted) setInfo(false); });
+    return () => controller.abort();
+  }, [busy, refresh]);
+  if (!info) return <p className="chat-settings" role="status">{info === false ? "暂时无法读取用量，请重新打开。" : "正在读取用量…"}</p>;
+  return <section className="chat-settings usage">
+    <b>{{ "workers-ai": "Cloudflare Workers AI", runpod: "Runpod", modal: "Modal" }[info.provider] ?? info.provider} · {info.model}</b>
+    <button className="link" disabled={busy} onClick={() => setRefresh(refresh + 1)}>刷新</button>
+    {info.canCheckModel && <button className="link" disabled={busy || health?.status === "checking"} onClick={check}>检查模型来源</button>}
+    {health && <div role="status">{health.status === "checking" ? "正在检查 Hugging Face…" : healthLabel(health.status)}
+      {health.checked && " · " + new Date(health.checked).toLocaleTimeString()}</div>}
+    {info.provider === "runpod" && !info.canCheckModel && <div>此实例未记录模型版本，无法核对下载路径。</div>}
+    {info.endpoint === "unhealthy" && <div role="alert">Runpod Worker 异常，请检查模型下载和启动配置。</div>}
+    {info.provider === "runpod" && (info.status === "payment" || Number.isFinite(info.balance) && info.balance <= 0) &&
+      <div role="alert">请核对 Runpod 余额和付款状态。 <a href="https://console.runpod.io/" target="_blank" rel="noreferrer">打开 Runpod 控制台</a></div>}
+    <dl>{usageLines(info).map(([name, value]) => <div key={name}><dt>{name}</dt><dd>{value}</dd></div>)}</dl>
+    <small>— 表示未返回数据或无读取权限。估算仅含有数据的请求，不含闲置、冷启动或免费额度调整。账单可能延迟。</small>
+  </section>;
+}
+
 function Room({ dark, toggleTheme, canThink }) {
   const agent = useAgent({ agent: "chat-agent", name: "personal" });
   const pending = useRef("");
@@ -64,6 +105,7 @@ function Room({ dark, toggleTheme, canThink }) {
   const firstId = messages[0]?.id;
   const [systemPrompt, setSystemPrompt] = useState(() => localStorage.getItem("systemPrompt") || "");
   const [showSettings, setShowSettings] = useState(false);
+  const [showUsage, setShowUsage] = useState(false);
   const [clearing, setClearing] = useState(false);
   const [privacyNotice, setPrivacyNotice] = useState("");
   const privacyChannel = useRef(null);
@@ -122,7 +164,7 @@ function Room({ dark, toggleTheme, canThink }) {
   async function clearData(local) {
     if (!confirm(local
       ? "清除本浏览器中此实例的系统提示词、草稿和主题，并退出登录？服务器聊天记录将保留。请先保存访问密钥。"
-      : "清空此实例所有设备的全部聊天记录？无法在聊天页恢复。已导出的文件和云服务商日志不会被删除。")) return;
+      : "清空此实例的全部聊天记录和本地用量统计？无法在聊天页恢复。已导出的文件和供应商账单不会被删除。")) return;
     setClearing(true);
     setPrivacyNotice("");
     try {
@@ -192,7 +234,8 @@ function Room({ dark, toggleTheme, canThink }) {
             </button>
             <a className="link" href="https://eavechat-page.pages.dev/#management" target="_blank" rel="noreferrer">部署管理</a>
             <a className="link" href="https://eavechat-page.pages.dev/cost.html" target="_blank" rel="noreferrer">费用估算</a>
-            <button className="link" aria-expanded={showSettings} onClick={() => setShowSettings(!showSettings)}>聊天设置</button>
+            <button className="link" aria-expanded={showUsage} onClick={() => { setShowSettings(false); setShowUsage(!showUsage); }}>用量与账单</button>
+            <button className="link" aria-expanded={showSettings} onClick={() => { setShowUsage(false); setShowSettings(!showSettings); }}>聊天设置</button>
             <button className="link" disabled={loadingHistory || clearing} onClick={() => readHistory()}>
               导出对话
             </button>
@@ -207,6 +250,7 @@ function Room({ dark, toggleTheme, canThink }) {
             </button>
           </nav>
         </header>
+        {showUsage && <Usage busy={busy} />}
         {showSettings && (
           <section className="chat-settings" aria-label="聊天设置">
             <label>
@@ -240,7 +284,10 @@ function Room({ dark, toggleTheme, canThink }) {
               {({ message }) => <ChatMessage message={message} />}
             </ThreadPrimitive.Messages>
             {(error || agent.connectionError) && (
-              <p role="alert">{agent.connectionError ? replyProblems.connection : visibleReplyError(error)}</p>
+              <p role="alert">{agent.connectionError ? replyProblems.connection : visibleReplyError(error)}
+                {!agent.connectionError && !showUsage &&
+                  <button type="button" className="link" onClick={() => { setShowSettings(false); setShowUsage(true); }}>查看实例状态</button>}
+              </p>
             )}
             <div role="status">
               {busy && (
