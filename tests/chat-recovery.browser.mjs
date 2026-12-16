@@ -103,9 +103,16 @@ try {
   const seeded = await mf.dispatchFetch("https://chat.test"+path+"send?seed=1",{headers});
   assert.equal(seeded.status,204);
   const stored = async () => {
-    const response = await mf.dispatchFetch("https://chat.test"+path+"get-messages",{headers});
-    assert.equal(response.status,200);
-    return response.json();
+    const history = [];
+    for (;;) {
+      const cursor = history.length ? "&before="+encodeURIComponent(history[0].id) : "";
+      const response = await mf.dispatchFetch("https://chat.test"+path+"get-messages?page=1"+cursor,{headers});
+      assert.equal(response.status,200);
+      const batch = await response.json();
+      if (!batch.length) return history;
+      assert.notEqual(batch[0].id,history[0]?.id);
+      history.unshift(...batch);
+    }
   };
   const baseline = await stored();
   assert.equal(baseline.length,124);
@@ -196,12 +203,8 @@ try {
   }
   assert.equal(await page.locator("article").count(),final.length);
   assert.equal(await page.getByText("加载更早的消息",{exact:true}).count(),0);
-  const downloading = page.waitForEvent("download");
-  await page.getByText("导出对话",{exact:true}).click();
-  const exported = await downloading;
-  await shot(page, "导出会话");
-  assert.deepEqual(JSON.parse(await readFile(await exported.path(),"utf8")),final);
-  console.log("Chat recovery passed: in-flight cancellation, WebSocket interruption, Worker update, pagination and full export");
+  assert.equal(await page.getByText("导出对话").count(),0);
+  console.log("Chat recovery passed: in-flight cancellation, WebSocket interruption, Worker update, pagination");
 } catch (error) {
   await failureScreens(browser);
   throw error;

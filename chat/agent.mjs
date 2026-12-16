@@ -57,27 +57,6 @@ export class ChatAgent extends AIChatAgent {
     return items.reverse();
   }
 
-  exportHistory() {
-    const rows = this.ctx.storage.sql.exec("SELECT message FROM cf_ai_chat_agent_messages WHERE json_valid(message) ORDER BY rowid");
-    let prefix = "[";
-    return new Response(new ReadableStream({
-      pull(controller) {
-        let chunk = "";
-        for (let i = 0; i < pageSize; i++) {
-          const row = rows.next();
-          if (row.done) {
-            controller.enqueue(encoder.encode(chunk + (prefix === "[" ? "[]" : "]")));
-            controller.close();
-            return;
-          }
-          chunk += prefix + row.value.message;
-          prefix = ",";
-        }
-        controller.enqueue(encoder.encode(chunk));
-      },
-    }), {headers:{"Content-Type":"application/json","Cache-Control":"no-store"}});
-  }
-
   async persistMessages(messages, excludeBroadcastIds, options) {
     const history = this.messages;
     // Older tabs submit a snapshot. Only their new turn may enter the current history.
@@ -125,7 +104,6 @@ export class ChatAgent extends AIChatAgent {
       return new Response(null, { status: 204 });
     }
     if (request.method === "GET" && url.pathname.endsWith("/history")) {
-      if (!url.searchParams.has("page") && !request.headers.has("X-EaveChat-Page")) return this.exportHistory();
       const items = this.readPage(url.searchParams.get("before"));
       return items ? Response.json(items) : new Response(null, { status: 409 });
     }
@@ -140,7 +118,7 @@ export class ChatAgent extends AIChatAgent {
     }]);
     if (turn.status !== "completed")
       return Response.json({ error: serverReplyError(turn.error) }, { status: 502 });
-    return url.searchParams.has("page") ? Response.json(this.messages) : this.exportHistory();
+    return Response.json(this.messages.slice(-pageSize));
   }
 
   async onChatMessage(onFinish, options = {}) {
@@ -189,7 +167,6 @@ export class ChatAgent extends AIChatAgent {
     return createUIMessageStreamResponse({ stream });
   }
 }
-const encoder = new TextEncoder();
 const headers = {
   "Cache-Control": "no-store",
   "Referrer-Policy": "no-referrer",

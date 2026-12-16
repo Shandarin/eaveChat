@@ -11,6 +11,9 @@ import { replyProblems, visibleReplyError } from "../chat/errors.mjs";
 import { pageSize } from "../chat/history.mjs";
 import { healthLabel, usageLines } from "../chat/usage-lines.mjs";
 import "./style.css";
+// Presentation only. /session and the agent still authenticate every request.
+const embedded = navigator.userAgent.includes("EaveChatIOS/") &&
+  new URLSearchParams(location.search).get("embed") === "ios";
 function Brand() {
   return (
     <b className="brand">
@@ -40,8 +43,13 @@ function ChatMessage({ message }) {
       <span className="visually-hidden">{user ? "你的消息" : "EaveChat 回复"}</span>
       <MessagePrimitive.Parts components={{ Text: user ? MessagePartPrimitive.Text : Markdown }} />
       {!user && (
-        <ActionBarPrimitive.Copy className="link copy-reply">
-          {message.isCopied ? "已复制" : "复制回复"}
+        <ActionBarPrimitive.Copy className="link copy-reply" aria-label={message.isCopied ? "已复制" : "复制回复"} title={message.isCopied ? "已复制" : "复制回复"}>
+          <svg width="16" height="16" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2" fill="none" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            {message.isCopied ? <path d="m5 12 4 4L19 6" /> : <>
+              <rect x="9" y="9" width="13" height="13" rx="2" />
+              <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+            </>}
+          </svg>
         </ActionBarPrimitive.Copy>
       )}
     </MessagePrimitive.Root>
@@ -86,6 +94,39 @@ function Usage({ busy }) {
     <dl>{usageLines(info).map(([name, value]) => <div key={name}><dt>{name}</dt><dd>{value}</dd></div>)}</dl>
     <small>— 表示未返回数据或无读取权限。估算仅含有数据的请求，不含闲置、冷启动或免费额度调整。账单可能延迟。</small>
   </section>;
+}
+
+function Icon({ path }) {
+  return <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d={path} /></svg>;
+}
+
+function Sidebar({ children }) {
+  const drawer = useRef(null);
+  const [mobile, setMobile] = useState(() => matchMedia("(max-width: 767px)").matches);
+  const [collapsed, setCollapsed] = useState(false);
+  useEffect(() => {
+    const media = matchMedia("(max-width: 767px)");
+    const update = () => setMobile(media.matches);
+    media.addEventListener("change", update);
+    return () => media.removeEventListener("change", update);
+  }, []);
+  const toggle = <Icon path="M5 3h14q2 0 2 2v14q0 2-2 2H5q-2 0-2-2V5q0-2 2-2ZM9 3v18" />;
+  const content = <>
+    <div className="sidebar-title">
+      <Brand />
+      <button className="link" aria-label="收起侧栏" onClick={() => mobile ? drawer.current.close() : setCollapsed(true)}>{toggle}</button>
+    </div>
+    <nav aria-label="聊天操作" onClick={event => {
+      if (mobile && event.target.closest("a,button")) drawer.current.close();
+    }}>{children}</nav>
+  </>;
+  if (mobile || collapsed) return <>
+    <button className="link sidebar-open" aria-label="打开侧栏" onClick={() => mobile ? drawer.current.showModal() : setCollapsed(false)}>{toggle}</button>
+    {mobile && <dialog className="sidebar" ref={drawer} aria-label="侧栏" onClick={event => {
+      if (event.clientX > event.currentTarget.getBoundingClientRect().right) drawer.current.close();
+    }}>{content}</dialog>}
+  </>;
+  return <aside className="sidebar">{content}</aside>;
 }
 
 function Room({ dark, toggleTheme, canThink }) {
@@ -146,12 +187,11 @@ function Room({ dark, toggleTheme, canThink }) {
     setLoadingHistory(true);
     setHistoryError("");
     try {
-      const query = before ? "?" + new URLSearchParams({ page: "1", before }) : "";
+      const query = "?" + new URLSearchParams({ page: "1", before });
       const response = await fetch("/agents/chat-agent/personal/get-messages" + query, { cache: "no-store" });
       if (!response.ok) throw Error();
       const items = await response.json();
       if (!Array.isArray(items)) throw Error();
-      if (!before) return exportChat(items);
       if (items.length < pageSize) setOldest(items[0]?.id ?? before);
       setMessages(current => current[0]?.id === before ? [...items, ...current] : current);
     } catch {
@@ -164,7 +204,7 @@ function Room({ dark, toggleTheme, canThink }) {
   async function clearData(local) {
     if (!confirm(local
       ? "清除本浏览器中此实例的系统提示词、草稿和主题，并退出登录？服务器聊天记录将保留。请先保存访问密钥。"
-      : "清空此实例的全部聊天记录和本地用量统计？无法在聊天页恢复。已导出的文件和供应商账单不会被删除。")) return;
+      : "清空此实例的全部聊天记录和本地用量统计？无法在聊天页恢复。供应商账单不会被删除。")) return;
     setClearing(true);
     setPrivacyNotice("");
     try {
@@ -189,24 +229,27 @@ function Room({ dark, toggleTheme, canThink }) {
     }
   }
 
-  function exportChat(items) {
-    const url = URL.createObjectURL(
-      new Blob([JSON.stringify(items, null, 2)], {
-        type: "application/json",
-      }),
-    );
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = "eavechat-history.json";
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
-  }
   return (
     <AssistantRuntimeProvider runtime={runtime}>
-      <ThreadPrimitive.Root render={<main />} className="chat">
-        <header>
-          <Brand />
-          <nav aria-label="聊天操作">
+      <ThreadPrimitive.Root render={<main />} className="chat aui-root aui-thread-root" data-embedded={embedded || undefined}>
+        <Sidebar>
+          <button className="link" aria-current="page" onClick={() => {
+            setShowSettings(false);
+            setShowUsage(false);
+          }}><Icon path="M21 11a9 9 0 0 1-13 8L3 21l1.5-5A9 9 0 1 1 21 11Z" />当前对话</button>
+          <span className="sidebar-group">服务</span>
+          <a className="link" href="https://eavechat-page.pages.dev/#management" target="_blank" rel="noreferrer"><Icon path="M3 4h18v6H3zM3 14h18v6H3zM7 7h1m-1 10h1" />部署管理</a>
+          <a className="link" href="https://eavechat-page.pages.dev/cost.html" target="_blank" rel="noreferrer"><Icon path="M5 2h14v20H5zM8 6h8m-8 5h1m3 0h1m3 0h.1M8 15h1m3 0h1m3 0h.1M8 18h1m3 0h1" />费用估算</a>
+          <button className="link" aria-expanded={showUsage} onClick={() => { setShowSettings(false); setShowUsage(!showUsage); }}><Icon path="M3 3v18h18M8 16v-5m5 5V5m5 11V8" />用量与账单</button>
+          <button className="link sidebar-settings" aria-expanded={showSettings} onClick={() => { setShowUsage(false); setShowSettings(!showSettings); }}><Icon path="M3 7h4m4 0h10M3 17h10m4 0h4M7 5h4v4H7zM13 15h4v4h-4z" />聊天设置</button>
+          {!embedded && <button className="link" onClick={async () => {
+            await fetch("/logout", { method: "POST" });
+            location.reload();
+          }}><Icon path="M10 3H4v18h6m-1-9h12m-5-5 5 5-5 5" />退出</button>}
+        </Sidebar>
+        <div className="chat-pane">
+          <header>
+            <span>EaveChat</span>
             <button
               type="button"
               className="link theme-toggle"
@@ -232,24 +275,7 @@ function Room({ dark, toggleTheme, canThink }) {
                 )}
               </svg>
             </button>
-            <a className="link" href="https://eavechat-page.pages.dev/#management" target="_blank" rel="noreferrer">部署管理</a>
-            <a className="link" href="https://eavechat-page.pages.dev/cost.html" target="_blank" rel="noreferrer">费用估算</a>
-            <button className="link" aria-expanded={showUsage} onClick={() => { setShowSettings(false); setShowUsage(!showUsage); }}>用量与账单</button>
-            <button className="link" aria-expanded={showSettings} onClick={() => { setShowUsage(false); setShowSettings(!showSettings); }}>聊天设置</button>
-            <button className="link" disabled={loadingHistory || clearing} onClick={() => readHistory()}>
-              导出对话
-            </button>
-            <button
-              className="link"
-              onClick={async () => {
-                await fetch("/logout", { method: "POST" });
-                location.reload();
-              }}
-            >
-              退出
-            </button>
-          </nav>
-        </header>
+          </header>
         {showUsage && <Usage busy={busy} />}
         {showSettings && (
           <section className="chat-settings" aria-label="聊天设置">
@@ -267,72 +293,86 @@ function Room({ dark, toggleTheme, canThink }) {
             </label>
             <div className="privacy-actions">
               <button className="link" disabled={busy || clearing || loadingHistory} onClick={() => clearData(false)}>清空全部聊天记录</button>
-              <button className="link" disabled={busy || clearing || loadingHistory} onClick={() => clearData(true)}>清除本机数据</button>
+              {!embedded && <button className="link" disabled={busy || clearing || loadingHistory} onClick={() => clearData(true)}>清除本机数据</button>}
               <span role="status">{privacyNotice}</span>
             </div>
           </section>
         )}
         <ThreadPrimitive.Viewport className="thread" aria-label="聊天记录" role="region">
-          <div className="messages" role="log" aria-label="消息">
-            {messages.length >= pageSize && firstId !== oldest && (
-              <button className="link" disabled={loadingHistory || busy || clearing} onClick={() => readHistory(firstId)}>
-                加载更早的消息
-              </button>
-            )}
-            {historyError && <p role="alert">{historyError}</p>}
-            <ThreadPrimitive.Messages>
-              {({ message }) => <ChatMessage message={message} />}
-            </ThreadPrimitive.Messages>
-            {(error || agent.connectionError) && (
-              <p role="alert">{agent.connectionError ? replyProblems.connection : visibleReplyError(error)}
-                {!agent.connectionError && !showUsage &&
-                  <button type="button" className="link" onClick={() => { setShowSettings(false); setShowUsage(true); }}>查看实例状态</button>}
-              </p>
-            )}
-            <div role="status">
-              {busy && (
-                <div className="reply-spinner">
-                  <span className="visually-hidden">正在生成回复</span>
-                </div>
+          <div className="thread-content">
+            <ThreadPrimitive.Empty>
+              <p className="aui-thread-welcome-root">今天有什么可以帮你的？</p>
+            </ThreadPrimitive.Empty>
+            <div className="messages" role="log" aria-label="消息">
+              {messages.length >= pageSize && firstId !== oldest && (
+                <button className="link" disabled={loadingHistory || busy || clearing} onClick={() => readHistory(firstId)}>
+                  加载更早的消息
+                </button>
               )}
+              {historyError && <p role="alert">{historyError}</p>}
+              <ThreadPrimitive.Messages>
+                {({ message }) => <ChatMessage message={message} />}
+              </ThreadPrimitive.Messages>
+              {(error || agent.connectionError) && (
+                <p role="alert">{agent.connectionError ? replyProblems.connection : visibleReplyError(error)}
+                  {!agent.connectionError && !showUsage &&
+                    <button type="button" className="link" onClick={() => { setShowSettings(false); setShowUsage(true); }}>查看实例状态</button>}
+                </p>
+              )}
+              <div role="status">
+                {busy && (
+                  <div className="reply-spinner">
+                    <span className="visually-hidden">正在生成回复</span>
+                  </div>
+                )}
+              </div>
             </div>
+            <ThreadPrimitive.ViewportFooter className="aui-thread-viewport-footer">
+              <ThreadPrimitive.ScrollToBottom className="jump-latest" aria-label="回到最新消息">
+                <Icon path="M12 4v16m-7-7 7 7 7-7" />
+              </ThreadPrimitive.ScrollToBottom>
+              <ComposerPrimitive.Root className="composer">
+                <ComposerPrimitive.Input
+                  aria-label="消息"
+                  placeholder="输入消息…"
+                  maxLength={4096}
+                  maxRows={8}
+                  addAttachmentOnPaste={false}
+                  unstable_insertNewlineOnTouchEnter
+                />
+                <div className="aui-composer-action-wrapper">
+                  {canThink && (
+                    <label className="thinking-option">
+                      <input type="checkbox" checked={thinking} onChange={(e) => setThinking(e.target.checked)} />
+                      思考模式
+                    </label>
+                  )}
+                  {busy ? (
+                    <ComposerPrimitive.Cancel className="composer-action" aria-label="停止等待">
+                      <svg aria-hidden="true" viewBox="0 0 24 24" fill="currentColor">
+                        <rect x="6" y="6" width="12" height="12" rx="2" />
+                      </svg>
+                    </ComposerPrimitive.Cancel>
+                  ) : (
+                    <ComposerPrimitive.Send className="composer-action" aria-label="发送消息">
+                      <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                        <path d="M12 19V5m-6 6 6-6 6 6" />
+                      </svg>
+                    </ComposerPrimitive.Send>
+                  )}
+                </div>
+              </ComposerPrimitive.Root>
+            </ThreadPrimitive.ViewportFooter>
           </div>
         </ThreadPrimitive.Viewport>
-        <ComposerPrimitive.Root className={canThink ? "composer with-thinking" : "composer"}>
-          <ComposerPrimitive.Input
-            aria-label="消息"
-            placeholder="输入消息…"
-            maxLength={4096}
-            maxRows={3}
-            addAttachmentOnPaste={false}
-            unstable_insertNewlineOnTouchEnter
-          />
-          {canThink && (
-            <label className="thinking-option">
-              <input type="checkbox" checked={thinking} onChange={(e) => setThinking(e.target.checked)} />
-              思考模式
-            </label>
-          )}
-          {busy ? (
-            <ComposerPrimitive.Cancel className="composer-action" aria-label="停止等待">
-              <svg aria-hidden="true" viewBox="0 0 24 24" fill="currentColor">
-                <rect x="6" y="6" width="12" height="12" rx="2" />
-              </svg>
-            </ComposerPrimitive.Cancel>
-          ) : (
-            <ComposerPrimitive.Send className="composer-action" aria-label="发送消息">
-              <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                <path d="M12 19V5m-6 6 6-6 6 6" />
-              </svg>
-            </ComposerPrimitive.Send>
-          )}
-        </ComposerPrimitive.Root>
+        </div>
       </ThreadPrimitive.Root>
     </AssistantRuntimeProvider>
   );
 }
 function App() {
   const [dark, setDark] = useState(() => {
+    if (embedded) return matchMedia("(prefers-color-scheme: dark)").matches;
     try {
       return localStorage.getItem("eavechat-theme") === "dark";
     } catch {
@@ -364,8 +404,8 @@ function App() {
     msg("无法登录，请检查访问密钥。");
   }
   useEffect(() => {
-    const p = new URLSearchParams(location.hash.slice(1)).get("key");
-    history.replaceState(null, "", location.pathname);
+    const p = !embedded && new URLSearchParams(location.hash.slice(1)).get("key");
+    history.replaceState(null, "", location.pathname + (embedded ? "?embed=ios" : ""));
     if (p) login(p);
     else
       fetch("/session")
@@ -377,6 +417,7 @@ function App() {
   }, []);
   useLayoutEffect(() => {
     document.documentElement.dataset.theme = dark ? "dark" : "light";
+    if (embedded) return;
     try {
       if (dark) localStorage.setItem("eavechat-theme", "dark");
       else localStorage.removeItem("eavechat-theme");
@@ -385,6 +426,9 @@ function App() {
     }
   }, [dark]);
   if (state === "in") return <Room dark={dark} canThink={canThink} toggleTheme={() => setDark((value) => !value)} />;
+  if (embedded) return <main className="login"><section role="status">
+    {state === "loading" ? "正在连接…" : "无法验证会话，请在右上角的实例操作中选择「重新连接」。"}
+  </section></main>;
   return (
     <main className="login">
       <header>

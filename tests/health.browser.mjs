@@ -32,8 +32,11 @@ const mf = new Miniflare(convertV4MiniflareOptions({
       }
       if (url.pathname === "/v2/demo/run") {
         attempts++;
+        if (attempts === 2) return Response.json({id:"ios-test"});
         return Response.json({error:"Insufficient balance. private error"},{status:402});
       }
+      if (url.pathname === "/v2/demo/status/ios-test")
+        return Response.json({id:"ios-test",status:"COMPLETED",output:{text:"你好，今天想聊些什么？"}});
       if (url.pathname === "/v2/demo/health") return Response.json({workers:{unhealthy:1}});
       if (url.pathname === "/graphql") return Response.json({data:{myself:{clientBalance:0}}});
       if (url.pathname === "/v1/billing/endpoints") return Response.json([]);
@@ -54,6 +57,7 @@ try {
   await page.getByLabel("访问密钥").fill(pass);
   await shot(page, "输入密钥");
   await page.getByText("进入聊天",{exact:true}).click();
+  await page.getByText("今天有什么可以帮你的？").waitFor();
   await shot(page, "聊天窗口");
   await page.getByRole("textbox",{name:"消息",exact:true}).fill("private prompt");
   await shot(page, "输入消息");
@@ -73,6 +77,47 @@ try {
   assert.deepEqual(checks,Array(3).fill(["https://huggingface.co/api/models/demo/weights/revision/"+source.revision+"?blobs=true","GET",null,null]));
   assert.equal(attempts,1);
   assert.doesNotMatch(await page.locator("body").innerText(),/private error|private-key/);
+  // Simulate the native login and cookie handoff without injecting a key into JS.
+  const ios = await browser.newContext({userAgent:"EaveChatIOS/1",viewport:{width:390,height:844},colorScheme:"dark"});
+  const embedded = await ios.newPage();
+  embedded.setDefaultTimeout(10000);
+  const url = origin + "/?embed=ios";
+  await embedded.goto(url);
+  await embedded.getByText(/无法验证会话/).waitFor();
+  assert.equal(await embedded.locator("input[type=password]").count(),0);
+  const login = await ios.request.post(origin+"/login",{data:{pass},maxRedirects:0});
+  assert.equal(login.status(),204);
+  const [cookie] = await ios.cookies();
+  assert.equal(cookie.name,"__Host-eave");
+  assert.ok(cookie.httpOnly && cookie.secure && cookie.sameSite === "Strict");
+  await embedded.reload();
+  await embedded.getByRole("textbox",{name:"消息",exact:true}).waitFor();
+  assert.equal(embedded.url(),url);
+  assert.equal(await embedded.evaluate(()=>document.cookie),"");
+  assert.equal(await embedded.locator("html").getAttribute("data-theme"),"dark");
+  await embedded.getByText("private prompt",{exact:true}).waitFor();
+  await embedded.getByRole("textbox",{name:"消息",exact:true}).fill("你好");
+  await embedded.getByRole("button",{name:"发送消息"}).click();
+  await embedded.getByText("你好，今天想聊些什么？",{exact:true}).waitFor();
+  await embedded.reload();
+  await embedded.getByText("你好，今天想聊些什么？",{exact:true}).waitFor();
+  assert.equal(attempts,2);
+  await shot(embedded,"iOS嵌入聊天");
+  await embedded.getByLabel("打开侧栏").click();
+  assert.equal(await embedded.getByText("退出",{exact:true}).count(),0);
+  await embedded.getByText("聊天设置").click();
+  assert.equal(await embedded.getByText("清除本机数据",{exact:true}).count(),0);
+  await embedded.getByText("清空全部聊天记录").waitFor();
+  await shot(embedded,"iOS嵌入设置");
+  embedded.once("dialog", dialog => dialog.accept());
+  await embedded.getByText("清空全部聊天记录").click();
+  await embedded.getByText("已清空全部聊天记录").waitFor();
+  await page.reload();
+  await page.getByText("今天有什么可以帮你的？").waitFor();
+  await ios.clearCookies();
+  await embedded.reload();
+  await embedded.getByText(/无法验证会话/).waitFor();
+  await ios.close();
   console.log("Chat model health E2E passed");
 } catch (error) {
   await failureScreens(browser);

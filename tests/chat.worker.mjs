@@ -57,7 +57,8 @@ try {
   }
   const recent = await call("get-messages?page=1");
   const earlier = await call("get-messages?page=1&before=" + recent[0].id);
-  const all = await call("get-messages");
+  const all = [...earlier, ...recent];
+  assert.deepEqual(await call("get-messages"), recent);
   const meter = "https://chat.test/usage";
   const reader = { Authorization: "Bearer " + "b".repeat(64) };
   const check = "https://chat.test/model-health";
@@ -80,7 +81,6 @@ try {
   assert.equal(limited.measured,27);
   denied = false;
   assert.equal(recent.length, pageSize);
-  assert.deepEqual([...earlier, ...recent], all);
   assert.deepEqual(all.map(message => message.parts.at(-1).text), expected);
   assert.equal(new Set(all.map(message => message.id)).size, expected.length);
   const clear = headers => mf.dispatchFetch(base + "history", { method: "DELETE", headers });
@@ -88,7 +88,7 @@ try {
   assert.equal((await clear({})).status, 401);
   assert.equal((await clear(cookie)).status, 403);
   assert.equal((await clear({ ...cookie, Origin: "https://wrong.test" })).status, 403);
-  assert.deepEqual((await call("get-messages")).slice(0,all.length), all);
+  assert.deepEqual(await call("get-messages?before="+recent[0].id),earlier);
   assert.equal((await clear({ ...cookie, Origin: "https://chat.test" })).status, 204);
   assert.deepEqual(await call("get-messages"), []);
   assert.equal((await call("send?page=1", "new")).length, 2);
@@ -148,11 +148,8 @@ try {
   assert.deepEqual(await call("get-messages?page=1&before=seed-1"),[]);
   const prior = await call("get-messages?page=1&before="+tail[0].id);
   assert.equal(prior[0].id,"seed-9903");
-  const archive = await call("get-messages");
-  assert.equal(archive.length,10002);
-  assert.equal(archive[0].id,"seed-1");
-  assert.deepEqual(archive.slice(-pageSize*2),[...prior,...tail]);
-  assert.equal((await call("send","legacy client")).length,10004);
+  assert.deepEqual(await call("get-messages"),tail);
+  assert.equal((await call("send","legacy client")).length,pageSize);
   assert.equal((await clear(headers)).status,204);
   assert.deepEqual(await call("get-messages"),[]);
   assert.ok(loads.length >= 3 && loads.every(count => count <= pageSize));

@@ -1,7 +1,6 @@
 import { launchOptions, shot, failureScreens } from "./screenshots.mjs";
 // Run after npm run build. All requests stay inside the browser fixture.
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
 import { chromium } from "playwright";
 import { page as bundle } from "../build/chat-page.mjs";
 import { historyPage, pageSize } from "../chat/history.mjs";
@@ -50,8 +49,7 @@ try {
     }
     if (path.endsWith("/get-messages")) {
       const query = new URL(route.request().url()).searchParams;
-      const paged = query.has("page") || route.request().headers()["x-eavechat-page"];
-      return route.fulfill({ json: paged ? historyPage(history, query.get("before")) : history });
+      return route.fulfill({ json: historyPage(history, query.get("before")) });
     }
     return route.fulfill({ status: 401 });
   });
@@ -87,7 +85,12 @@ try {
   await shot(page, "访问密钥");
   await page.getByText("进入聊天").click();
   await page.getByText("**原文**").waitFor();
+  assert.ok(await page.evaluate(() => document.documentElement.scrollHeight <= innerHeight));
   await shot(page, "聊天记录");
+  const openSidebar = page.getByRole("button",{name:"打开侧栏"});
+  await openSidebar.click();
+  await shot(page,"手机侧栏");
+  assert.equal(await page.getByText("导出对话").count(),0);
   await page.getByText("用量与账单").click();
   await page.getByText("余额不足或需续费").waitFor();
   await page.getByText("321 / 54").waitFor();
@@ -97,22 +100,19 @@ try {
   await page.getByText(/仓库或路径已变更/).waitFor();
   await page.getByText(/Runpod Worker 异常/).waitFor();
   await shot(page, "模型检查");
+  await openSidebar.click();
   await page.getByText("用量与账单").click();
   await page.locator("strong", { hasText: "历史回复" }).waitFor();
   await shot(page, "返回聊天");
   assert.equal(await page.getByText("旧消息0", { exact: true }).count(), 0);
-  await page.getByText("复制回复").click();
-  await page.getByText("已复制").waitFor();
+  await page.getByRole("button",{name:"复制回复"}).click();
+  await page.getByRole("button",{name:"已复制"}).waitFor();
   await shot(page, "复制回复");
   assert.equal(await page.evaluate(() => window.copiedText), "**历史回复**");
-  const download = page.waitForEvent("download");
-  await page.getByText("导出对话").click();
-  const file = await download;
-  await shot(page, "导出");
-  assert.deepEqual(JSON.parse(await readFile(await file.path(), "utf8")), history);
   await page.getByText("加载更早的消息").click();
   await page.getByText("旧消息0", { exact: true }).waitFor();
   await shot(page, "历史分页");
+  await openSidebar.click();
   assert.equal(await page.getByText("加载更早的消息").count(), 0);
   await page.getByText("聊天设置").click();
   await shot(page, "聊天设置");
@@ -141,6 +141,9 @@ try {
   assert.equal(requests.length, 2);
   assert.ok(canceled);
   await page.setViewportSize({ width: 1200, height: 800 });
+  await page.locator("aside.sidebar").waitFor();
+  await page.getByRole("button",{name:"收起侧栏"}).click();
+  await openSidebar.click();
   await shot(page, "桌面布局");
   await page.getByLabel("切换到夜间模式").click();
   await shot(page, "夜间模式");
@@ -182,6 +185,7 @@ try {
   await page.getByText("旧消息0", { exact: true }).waitFor();
   await clear.click();
   await page.getByText("已清空全部聊天记录").waitFor();
+  await page.getByText("今天有什么可以帮你的？").waitFor();
   await page.locator("article").first().waitFor({ state: "detached" });
   await shot(page, "清空成功");
   assert.equal(await page.evaluate(() => localStorage.getItem("systemPrompt")), "用中文回答");
