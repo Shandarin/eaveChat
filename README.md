@@ -6,7 +6,7 @@ Deploy a private AI chat site in your own Cloudflare Workers account. Your model
 
 ## Get started
 
-1. [Open the setup wizard](https://eavechat-page.pages.dev/). No coding or EaveChat account required.
+1. Open [eavechat.com](https://eavechat.com/). No coding or EaveChat account required.
 2. Choose a model and GPU provider. Follow the guide to enter your Cloudflare account ID, API token, and provider credentials.
 3. Review the estimated cost and deploy. Save your chat URL, access key, and private management link.
 

@@ -6,7 +6,7 @@
 
 ## 开始部署
 
-1. [打开部署向导](https://eavechat-page.pages.dev/)，无需编程或注册 EaveChat 账号。
+1. 打开 [eavechat.com](https://eavechat.com/)，无需编程或注册 EaveChat 账号。
 2. 选择模型和 GPU 服务商，按向导填写 Cloudflare 账户 ID、API 令牌和服务商凭据。
 3. 核对预估费用，确认部署。保存聊天网址、访问密钥和私密管理链接。
 
